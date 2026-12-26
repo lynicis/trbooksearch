@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,11 +34,21 @@ func Load() (Config, error) {
 
 // loadFrom reads the config file from the given base config directory.
 func loadFrom(configDir string) (Config, error) {
-	path := filepath.Join(configDir, appName, "config.yaml")
+	relPath := filepath.Join(appName, "config.yaml")
+	path := filepath.Join(configDir, relPath)
 
-	data, err := os.ReadFile(path)
+	root, err := os.OpenRoot(configDir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
+			return Config{}, nil // no config dir is fine
+		}
+		return Config{}, fmt.Errorf("opening config dir: %w", err)
+	}
+	defer root.Close()
+
+	data, err := root.ReadFile(relPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return Config{}, nil // no config file is fine
 		}
 		return Config{}, fmt.Errorf("reading config: %w", err)
@@ -77,7 +88,7 @@ func Save(cfg Config) error {
 // saveTo writes the config to the given base config directory.
 func saveTo(cfg Config, configDir string) error {
 	dir := filepath.Join(configDir, appName)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("creating config dir: %w", err)
 	}
 

@@ -189,6 +189,17 @@ func TestConfigUnmarshalFromRawYAML(t *testing.T) {
 
 // Tests for loadFrom and saveTo (internal helpers that accept a config dir).
 
+func TestLoadFrom_NoConfigDirReturnsEmptyConfig(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	cfg, err := loadFrom(missingDir)
+	if err != nil {
+		t.Fatalf("loadFrom: %v", err)
+	}
+	if cfg != (Config{}) {
+		t.Errorf("cfg = %+v, want zero Config", cfg)
+	}
+}
+
 func TestLoadFrom_NoFileReturnsEmptyConfig(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg, err := loadFrom(tmpDir)
@@ -316,6 +327,26 @@ func TestSaveTo_CreatesDirectoryAndFile(t *testing.T) {
 	}
 	if loaded.Firecrawl.APIURL != cfg.Firecrawl.APIURL {
 		t.Errorf("APIURL = %q, want %q", loaded.Firecrawl.APIURL, cfg.Firecrawl.APIURL)
+	}
+}
+
+func TestSaveTo_DirPermissions(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := Config{Firecrawl: FirecrawlConfig{APIKey: "secret"}}
+
+	if err := saveTo(cfg, tmpDir); err != nil {
+		t.Fatalf("saveTo: %v", err)
+	}
+
+	dir := filepath.Join(tmpDir, appName)
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+
+	perm := info.Mode().Perm()
+	if perm != 0700 {
+		t.Errorf("dir permissions = %o, want 0700", perm)
 	}
 }
 
