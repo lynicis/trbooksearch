@@ -9,7 +9,8 @@ import (
 	"github.com/lynicis/trbooksearch/internal/engine"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // Styles
@@ -63,9 +64,9 @@ const (
 )
 
 // View renders the TUI.
-func (m Model) View() string {
+func (m Model) View() tea.View {
 	if m.Quitting {
-		return ""
+		return tea.NewView("")
 	}
 
 	var b strings.Builder
@@ -123,10 +124,10 @@ func (m Model) View() string {
 			vpContent := m.viewport.View()
 			vpLines := strings.Split(vpContent, "\n")
 			totalContentLines := m.viewport.TotalLineCount()
-			needsScrollbar := totalContentLines > m.viewport.Height
+			needsScrollbar := totalContentLines > m.viewport.Height()
 
 			if needsScrollbar {
-				b.WriteString(renderWithScrollbar(vpLines, m.viewport.Height, m.viewport.ScrollPercent()))
+				b.WriteString(renderWithScrollbar(vpLines, m.viewport.Height(), m.viewport.ScrollPercent()))
 			} else {
 				b.WriteString(vpContent)
 			}
@@ -137,14 +138,16 @@ func (m Model) View() string {
 		totalContentLines := m.viewport.TotalLineCount()
 		scrollPct := m.viewport.ScrollPercent() * 100
 		footer := fmt.Sprintf(" ↑↓ kaydır • / filtre • 1-8 sütun • s sırala • q çıkış • %%%d", int(scrollPct))
-		if totalContentLines <= m.viewport.Height {
+		if totalContentLines <= m.viewport.Height() {
 			footer = " / filtre • 1-8 sütun • s sırala • q çıkış"
 		}
 		b.WriteString(helpStyle.Render(footer))
 		b.WriteString("\n")
 	}
 
-	return b.String()
+	v := tea.NewView(b.String())
+	v.AltScreen = true
+	return v
 }
 
 // renderSearching shows the spinner and per-site status.

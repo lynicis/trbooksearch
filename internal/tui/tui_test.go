@@ -7,15 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 	"github.com/lynicis/trbooksearch/internal/engine"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 func makeResult(site, title, author, seller string, price, cargo, total float64) scraper.BookResult {
 	return scraper.BookResult{
@@ -38,10 +34,6 @@ func makeResultWithURL(site, title, url string, total float64) scraper.BookResul
 		URL:        url,
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestTruncate
-// ---------------------------------------------------------------------------
 
 func TestTruncate(t *testing.T) {
 	tests := []struct {
@@ -73,10 +65,6 @@ func TestTruncate(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestPadRight
-// ---------------------------------------------------------------------------
-
 func TestPadRight(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -102,10 +90,6 @@ func TestPadRight(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestHyperlink
-// ---------------------------------------------------------------------------
-
 func TestHyperlink(t *testing.T) {
 	url := "https://example.com/book"
 	text := "My Book"
@@ -125,10 +109,6 @@ func TestHyperlink(t *testing.T) {
 		t.Error("hyperlink output should contain the URL")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCountSites
-// ---------------------------------------------------------------------------
 
 func TestCountSites(t *testing.T) {
 	tests := []struct {
@@ -175,10 +155,6 @@ func TestCountSites(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestMax
-// ---------------------------------------------------------------------------
-
 func TestMax(t *testing.T) {
 	tests := []struct {
 		a, b, want int
@@ -199,10 +175,6 @@ func TestMax(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestCompareFloat
-// ---------------------------------------------------------------------------
 
 func TestCompareFloat(t *testing.T) {
 	tests := []struct {
@@ -225,10 +197,6 @@ func TestCompareFloat(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestApplyFilter
-// ---------------------------------------------------------------------------
 
 func TestApplyFilter(t *testing.T) {
 	results := []scraper.BookResult{
@@ -282,10 +250,6 @@ func TestApplyFilter(t *testing.T) {
 		}
 	})
 }
-
-// ---------------------------------------------------------------------------
-// TestMatchesFilter
-// ---------------------------------------------------------------------------
 
 func TestMatchesFilter(t *testing.T) {
 	r := scraper.BookResult{
@@ -347,10 +311,6 @@ func TestMatchesFilter(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestApplySort
-// ---------------------------------------------------------------------------
 
 func TestApplySort(t *testing.T) {
 	results := []scraper.BookResult{
@@ -485,10 +445,6 @@ func TestApplySort(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// TestRenderCheapest3
-// ---------------------------------------------------------------------------
-
 func TestRenderCheapest3(t *testing.T) {
 	t.Run("empty results", func(t *testing.T) {
 		got := renderCheapest3(nil)
@@ -603,10 +559,6 @@ func TestRenderCheapest3(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// TestRenderFilteredResultsContent
-// ---------------------------------------------------------------------------
-
 func TestRenderFilteredResultsContent(t *testing.T) {
 	elapsed := 2500 * time.Millisecond
 
@@ -720,10 +672,6 @@ func TestRenderFilteredResultsContent(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// TestRenderWithScrollbar
-// ---------------------------------------------------------------------------
-
 func TestRenderWithScrollbar(t *testing.T) {
 	t.Run("basic rendering", func(t *testing.T) {
 		lines := []string{"line1", "line2", "line3", "line4", "line5"}
@@ -791,10 +739,6 @@ func TestRenderWithScrollbar(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// TestNewModel
-// ---------------------------------------------------------------------------
-
 func TestNewModel(t *testing.T) {
 	eng := engine.NewEngine(nil) // no scrapers for testing
 	ctx := context.Background()
@@ -852,10 +796,6 @@ func TestNewModel_WithISBNSearch(t *testing.T) {
 		t.Error("expected grouped to be false")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestReservedLines
-// ---------------------------------------------------------------------------
 
 func TestReservedLines(t *testing.T) {
 	eng := engine.NewEngine(nil)
@@ -983,25 +923,17 @@ func TestReservedLines(t *testing.T) {
 	})
 }
 
-// ---------------------------------------------------------------------------
-// TestModel_View_Quitting
-// ---------------------------------------------------------------------------
-
 func TestModel_View_Quitting(t *testing.T) {
 	eng := engine.NewEngine(nil)
 	ctx := context.Background()
 	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
 	m.Quitting = true
 
-	got := m.View()
+	got := m.View().Content
 	if got != "" {
 		t.Errorf("expected empty string when quitting, got %q", got)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestModel_View_Searching
-// ---------------------------------------------------------------------------
 
 func TestModel_View_Searching(t *testing.T) {
 	eng := engine.NewEngine(nil)
@@ -1011,7 +943,7 @@ func TestModel_View_Searching(t *testing.T) {
 	m.startTime = time.Now().Add(-5 * time.Second)
 	m.elapsed = 5 * time.Second
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "dune") {
 		t.Error("searching view should contain query")
 	}
@@ -1019,10 +951,6 @@ func TestModel_View_Searching(t *testing.T) {
 		t.Error("searching view should contain quit help")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestModel_View_Results
-// ---------------------------------------------------------------------------
 
 func TestModel_View_WithResults(t *testing.T) {
 	eng := engine.NewEngine(nil)
@@ -1040,7 +968,7 @@ func TestModel_View_WithResults(t *testing.T) {
 	m.viewportReady = true
 	m.refreshViewport()
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "test") {
 		t.Error("results view should contain query")
 	}
@@ -1067,7 +995,7 @@ func TestModel_View_WithFilterActive(t *testing.T) {
 	m.filterColumn = colIdxTitle
 	m.refreshViewport()
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "Başlık") {
 		t.Error("filter active view should show column name")
 	}
@@ -1091,7 +1019,7 @@ func TestModel_View_WithConfirmedFilter(t *testing.T) {
 	m.filterInput.SetValue("test filter")
 	m.refreshViewport()
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "test filter") {
 		t.Error("confirmed filter view should show filter text")
 	}
@@ -1115,7 +1043,7 @@ func TestModel_View_WithSort(t *testing.T) {
 	m.sortDirection = 0
 	m.refreshViewport()
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "Sıralama") {
 		t.Error("sort active view should show sort indicator")
 	}
@@ -1142,15 +1070,11 @@ func TestModel_View_SortDescending(t *testing.T) {
 	m.sortDirection = 1
 	m.refreshViewport()
 
-	got := m.View()
+	got := m.View().Content
 	if !strings.Contains(got, "↓") {
 		t.Error("descending sort should show down arrow")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestRenderSearching
-// ---------------------------------------------------------------------------
 
 func TestRenderSearching(t *testing.T) {
 	eng := engine.NewEngine(nil)
@@ -1170,10 +1094,6 @@ func TestRenderSearching(t *testing.T) {
 		t.Error("renderSearching should contain 'Aranıyor'")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestRenderTable
-// ---------------------------------------------------------------------------
 
 func TestRenderTable(t *testing.T) {
 	results := []scraper.BookResult{
@@ -1234,10 +1154,6 @@ func TestRenderTable(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestRefreshViewport
-// ---------------------------------------------------------------------------
-
 func TestRefreshViewport(t *testing.T) {
 	eng := engine.NewEngine(nil)
 	ctx := context.Background()
@@ -1252,7 +1168,7 @@ func TestRefreshViewport(t *testing.T) {
 	m.height = 50
 
 	// Initialize viewport properly (like WindowSizeMsg handler does)
-	m.viewport = viewport.New(m.width, m.height-m.reservedLines())
+	m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height-m.reservedLines()))
 	m.viewport.SetContent("")
 	m.viewportReady = true
 	m.elapsed = 1 * time.Second
@@ -1267,10 +1183,6 @@ func TestRefreshViewport(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestInit
-// ---------------------------------------------------------------------------
-
 func TestInit(t *testing.T) {
 	eng := engine.NewEngine(nil)
 	ctx := context.Background()
@@ -1282,20 +1194,12 @@ func TestInit(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestTickCmd
-// ---------------------------------------------------------------------------
-
 func TestTickCmd(t *testing.T) {
 	cmd := tickCmd()
 	if cmd == nil {
 		t.Error("tickCmd should return non-nil command")
 	}
 }
-
-// ---------------------------------------------------------------------------
-// TestListenForStatus
-// ---------------------------------------------------------------------------
 
 func TestListenForStatus_ReceivesStatus(t *testing.T) {
 	ch := make(chan engine.SiteStatus, 1)
@@ -1328,10 +1232,6 @@ func TestListenForStatus_ClosedChannel(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestRunSearch
-// ---------------------------------------------------------------------------
-
 func TestRunSearch(t *testing.T) {
 	eng := engine.NewEngine(nil)
 	ctx := context.Background()
@@ -1351,10 +1251,6 @@ func TestRunSearch(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// TestUpdate - covers the Update function's various message handlers
-// ---------------------------------------------------------------------------
-
 func newTestModel() Model {
 	eng := engine.NewEngine(nil)
 	ctx := context.Background()
@@ -1370,7 +1266,7 @@ func newTestModel() Model {
 		},
 	}
 	// Initialize viewport
-	m.viewport = viewport.New(m.width, m.height-m.reservedLines())
+	m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height-m.reservedLines()))
 	m.viewport.SetContent("")
 	m.viewportReady = true
 	m.refreshViewport()
@@ -1380,7 +1276,7 @@ func newTestModel() Model {
 func TestUpdate_QuitKey(t *testing.T) {
 	m := newTestModel()
 
-	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	model := newModel.(Model)
 	if !model.Quitting {
 		t.Error("expected Quitting to be true after 'q' key")
@@ -1393,7 +1289,7 @@ func TestUpdate_QuitKey(t *testing.T) {
 func TestUpdate_CtrlCKey(t *testing.T) {
 	m := newTestModel()
 
-	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	model := newModel.(Model)
 	if !model.Quitting {
 		t.Error("expected Quitting to be true after ctrl+c")
@@ -1406,7 +1302,7 @@ func TestUpdate_CtrlCKey(t *testing.T) {
 func TestUpdate_SlashKey_ActivatesFilter(t *testing.T) {
 	m := newTestModel()
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	model := newModel.(Model)
 	if !model.filterActive {
 		t.Error("expected filterActive to be true after '/' key")
@@ -1420,7 +1316,7 @@ func TestUpdate_NumberKeys_ActivateColumnFilter(t *testing.T) {
 	for _, key := range []rune{'1', '2', '3', '4', '5', '6', '7'} {
 		t.Run(string(key), func(t *testing.T) {
 			m := newTestModel()
-			newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{key}})
+			newModel, _ := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
 			model := newModel.(Model)
 			if !model.filterActive {
 				t.Error("expected filterActive to be true")
@@ -1441,7 +1337,7 @@ func TestUpdate_EscapeKey_PassesThrough(t *testing.T) {
 	m.filterInput.SetValue("test filter")
 	m.filterColumn = colIdxTitle
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	model := newModel.(Model)
 	// Should pass through without clearing filter (since "esc" != "escape")
 	_ = model
@@ -1455,7 +1351,7 @@ func TestUpdate_FilterActive_EscapeKey(t *testing.T) {
 	m.filterInput.Focus()
 	m.filterInput.SetValue("some text")
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	model := newModel.(Model)
 	// Falls through to default handler - no crash expected
 	_ = model
@@ -1466,7 +1362,7 @@ func TestUpdate_FilterActive_EnterConfirms(t *testing.T) {
 	m.filterActive = true
 	m.filterInput.SetValue("confirmed")
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	model := newModel.(Model)
 	if model.filterActive {
 		t.Error("expected filterActive to be false after enter")
@@ -1478,7 +1374,7 @@ func TestUpdate_FilterActive_CtrlC_Quits(t *testing.T) {
 	m := newTestModel()
 	m.filterActive = true
 
-	newModel, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	model := newModel.(Model)
 	if !model.Quitting {
 		t.Error("expected Quitting after ctrl+c in filter mode")
@@ -1492,7 +1388,7 @@ func TestUpdate_SortKey_CyclesSortColumns(t *testing.T) {
 	m := newTestModel()
 
 	// First 's' should move from default (-1) to the first sort column
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	model := newModel.(Model)
 	if model.sortColumn == -1 {
 		t.Error("sort column should change from default after 's'")
@@ -1507,7 +1403,7 @@ func TestUpdate_ShiftSortKey_TogglesDirection(t *testing.T) {
 	m.sortColumn = colIdxPrice
 	m.sortDirection = 0
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
 	model := newModel.(Model)
 	if model.sortDirection != 1 {
 		t.Errorf("expected descending sort (1), got %d", model.sortDirection)
@@ -1519,7 +1415,7 @@ func TestUpdate_ResetKey(t *testing.T) {
 	m.sortColumn = colIdxTitle
 	m.sortDirection = 0
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	model := newModel.(Model)
 	if model.sortColumn != -1 {
 		t.Errorf("expected sortColumn -1 after reset, got %d", model.sortColumn)
@@ -1554,8 +1450,8 @@ func TestUpdate_WindowSizeMsg_UpdatesExistingViewport(t *testing.T) {
 	if model.width != 150 {
 		t.Errorf("expected width 150, got %d", model.width)
 	}
-	if model.viewport.Width != 150 {
-		t.Errorf("expected viewport width 150, got %d", model.viewport.Width)
+	if model.viewport.Width() != 150 {
+		t.Errorf("expected viewport width 150, got %d", model.viewport.Width())
 	}
 }
 
@@ -1676,7 +1572,7 @@ func TestUpdate_FilterActive_TypesText(t *testing.T) {
 	m.filterInput.Focus()
 
 	// Send a character key
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	model := newModel.(Model)
 	// The filter should still be active
 	if !model.filterActive {
@@ -1690,7 +1586,7 @@ func TestUpdate_SlashKey_DuringSearch_Ignored(t *testing.T) {
 	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
 	m.searching = true
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	model := newModel.(Model)
 	if model.filterActive {
 		t.Error("filter should not activate during search")
@@ -1703,7 +1599,7 @@ func TestUpdate_SortKey_DuringSearch_Ignored(t *testing.T) {
 	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
 	m.searching = true
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
 	model := newModel.(Model)
 	if model.sortColumn != -1 {
 		t.Error("sort should not activate during search")
@@ -1714,7 +1610,7 @@ func TestUpdate_ShiftS_NoSortColumn_Ignored(t *testing.T) {
 	m := newTestModel()
 	m.sortColumn = -1
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
 	model := newModel.(Model)
 	// Should remain at default
 	if model.sortColumn != -1 {
@@ -1728,7 +1624,7 @@ func TestUpdate_ShiftS_CyclesToNone(t *testing.T) {
 	m.sortDirection = 1 // descending
 
 	// Next cycle should be direction=2 (none), which resets sortColumn to -1
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'S'}})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
 	model := newModel.(Model)
 	if model.sortDirection != 2 {
 		t.Errorf("expected sortDirection 2, got %d", model.sortDirection)
@@ -1742,7 +1638,7 @@ func TestUpdate_EscapeKey_NoFilter_NoOp(t *testing.T) {
 	m := newTestModel()
 	// No filter set
 
-	newModel, _ := m.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	model := newModel.(Model)
 	// Should be a no-op; pass through to viewport
 	_ = model
@@ -1752,6 +1648,6 @@ func TestUpdate_ViewportScroll_AfterSearch(t *testing.T) {
 	m := newTestModel()
 
 	// Delegate a down arrow to viewport
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	_ = cmd // just verify no panic
 }

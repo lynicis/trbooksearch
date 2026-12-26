@@ -13,7 +13,7 @@ import (
 	"github.com/lynicis/trbooksearch/internal/scraper/sites"
 	"github.com/lynicis/trbooksearch/internal/tui"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
 )
 
@@ -128,7 +128,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	}
 
 	model := tui.NewModel(eng, opts, !flagFlat, ctx)
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	p := tea.NewProgram(model)
 
 	finalModel, err := p.Run()
 	if err != nil {

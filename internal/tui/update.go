@@ -6,8 +6,8 @@ import (
 
 	"github.com/lynicis/trbooksearch/internal/engine"
 
-	"github.com/charmbracelet/bubbles/viewport"
-	tea "github.com/charmbracelet/bubbletea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
 )
 
 // refreshViewport re-applies filter/sort and updates the viewport content.
@@ -43,7 +43,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		// When filter is active, delegate to textinput
 		if m.filterActive {
 			switch msg.String() {
@@ -60,7 +60,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if vpHeight < 1 {
 					vpHeight = 1
 				}
-				m.viewport.Height = vpHeight
+				m.viewport.SetHeight(vpHeight)
 				return m, nil
 			case "enter":
 				m.filterActive = false
@@ -71,7 +71,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if vpHeight < 1 {
 					vpHeight = 1
 				}
-				m.viewport.Height = vpHeight
+				m.viewport.SetHeight(vpHeight)
 				return m, nil
 			default:
 				var cmd tea.Cmd
@@ -96,7 +96,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if vpHeight < 1 {
 					vpHeight = 1
 				}
-				m.viewport.Height = vpHeight
+				m.viewport.SetHeight(vpHeight)
 				return m, nil
 			}
 		case "/":
@@ -110,7 +110,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if vpHeight < 1 {
 					vpHeight = 1
 				}
-				m.viewport.Height = vpHeight
+				m.viewport.SetHeight(vpHeight)
 				return m, cmd
 			}
 		case "1", "2", "3", "4", "5", "6", "7", "8":
@@ -126,7 +126,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if vpHeight < 1 {
 					vpHeight = 1
 				}
-				m.viewport.Height = vpHeight
+				m.viewport.SetHeight(vpHeight)
 				return m, cmd
 			}
 		case "s":
@@ -177,12 +177,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.viewportReady {
-			m.viewport = viewport.New(m.width, vpHeight)
+			m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(vpHeight))
 			m.viewport.SetContent("")
 			m.viewportReady = true
 		} else {
-			m.viewport.Width = m.width
-			m.viewport.Height = vpHeight
+			m.viewport.SetWidth(m.width)
+			m.viewport.SetHeight(vpHeight)
 		}
 
 		// If results are already loaded, re-render into the viewport
@@ -223,7 +223,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if vpHeight < 1 {
 			vpHeight = 1
 		}
-		m.viewport.Height = vpHeight
+		m.viewport.SetHeight(vpHeight)
 		m.refreshViewport()
 		m.viewport.GotoTop()
 		return m, nil
