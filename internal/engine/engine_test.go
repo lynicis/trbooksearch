@@ -9,10 +9,6 @@ import (
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
-// ---------------------------------------------------------------------------
-// Helper to create SearchOptions with no relevance filtering (for legacy tests)
-// ---------------------------------------------------------------------------
-
 func optsNoFilter(query string, searchType scraper.SearchType) SearchOptions {
 	return SearchOptions{
 		Query:        query,
@@ -20,10 +16,6 @@ func optsNoFilter(query string, searchType scraper.SearchType) SearchOptions {
 		MinRelevance: 0, // disable filtering for legacy tests
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Mock scraper
-// ---------------------------------------------------------------------------
 
 type mockScraper struct {
 	name     string
@@ -43,10 +35,6 @@ func (m *mockScraper) Search(_ context.Context, _ string, _ scraper.SearchType) 
 	}
 	return m.results, m.err
 }
-
-// ---------------------------------------------------------------------------
-// 1. TestNewEngine
-// ---------------------------------------------------------------------------
 
 func TestNewEngine(t *testing.T) {
 	s1 := &mockScraper{name: "site-a"}
@@ -81,10 +69,6 @@ func TestNewEngine_WithFirecrawl(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 2. TestEngine_Scrapers
-// ---------------------------------------------------------------------------
-
 func TestEngine_Scrapers(t *testing.T) {
 	s1 := &mockScraper{name: "alpha"}
 	s2 := &mockScraper{name: "beta"}
@@ -113,10 +97,6 @@ func TestEngine_Scrapers_Empty(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 3. TestSearchError_Error
-// ---------------------------------------------------------------------------
-
 func TestSearchError_Error(t *testing.T) {
 	tests := []struct {
 		site string
@@ -135,10 +115,6 @@ func TestSearchError_Error(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 4. TestEngine_Search_SingleScraper_Success
-// ---------------------------------------------------------------------------
 
 func TestEngine_Search_SingleScraper_Success(t *testing.T) {
 	books := []scraper.BookResult{
@@ -160,10 +136,6 @@ func TestEngine_Search_SingleScraper_Success(t *testing.T) {
 		t.Errorf("expected first result title %q, got %q", "Go Programming", result.Results[0].Title)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 5. TestEngine_Search_MultipleScraper_Success
-// ---------------------------------------------------------------------------
 
 func TestEngine_Search_MultipleScraper_Success(t *testing.T) {
 	fc := scraper.NewFirecrawlClient("key", "http://localhost")
@@ -205,10 +177,6 @@ func TestEngine_Search_MultipleScraper_Success(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 6. TestEngine_Search_ScraperError
-// ---------------------------------------------------------------------------
-
 func TestEngine_Search_ScraperError(t *testing.T) {
 	scrErr := errors.New("network timeout")
 	s := &mockScraper{name: "failing-site", err: scrErr}
@@ -229,10 +197,6 @@ func TestEngine_Search_ScraperError(t *testing.T) {
 		t.Errorf("expected error %v, got %v", scrErr, result.Errors[0].Err)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 7. TestEngine_Search_MixedResults
-// ---------------------------------------------------------------------------
 
 func TestEngine_Search_MixedResults(t *testing.T) {
 	fc := scraper.NewFirecrawlClient("key", "http://localhost")
@@ -276,10 +240,6 @@ func TestEngine_Search_MixedResults(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 8. TestEngine_Search_SortsByTotalPrice
-// ---------------------------------------------------------------------------
-
 func TestEngine_Search_SortsByTotalPrice(t *testing.T) {
 	books := []scraper.BookResult{
 		{Title: "Expensive", TotalPrice: 200.0},
@@ -311,10 +271,6 @@ func TestEngine_Search_SortsByTotalPrice(t *testing.T) {
 		t.Errorf("expected most expensive last %q, got %q", "Expensive", result.Results[4].Title)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 9. TestEngine_Search_StatusChannel
-// ---------------------------------------------------------------------------
 
 func TestEngine_Search_StatusChannel(t *testing.T) {
 	fc := scraper.NewFirecrawlClient("key", "http://localhost")
@@ -381,10 +337,6 @@ func TestEngine_Search_StatusChannel(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 10. TestEngine_Search_NilStatusChannel
-// ---------------------------------------------------------------------------
-
 func TestEngine_Search_NilStatusChannel(t *testing.T) {
 	s := &mockScraper{
 		name: "site",
@@ -404,10 +356,6 @@ func TestEngine_Search_NilStatusChannel(t *testing.T) {
 		t.Errorf("expected 0 errors, got %d", len(result.Errors))
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 11. TestEngine_Search_NoScrapers
-// ---------------------------------------------------------------------------
 
 func TestEngine_Search_NoScrapers(t *testing.T) {
 	e := NewEngine(nil)
@@ -446,10 +394,6 @@ func TestEngine_Search_NoScrapers_WithChannel(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 12. TestEngine_Search_FirecrawlPassedToScrapers
-// ---------------------------------------------------------------------------
-
 func TestEngine_Search_FirecrawlPassedToScrapers(t *testing.T) {
 	fc := scraper.NewFirecrawlClient("test-key", "http://fc.local")
 	s1 := &mockScraper{name: "site-a"}
@@ -482,10 +426,6 @@ func TestEngine_Search_FirecrawlNotPassedWhenNil(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 13. TestGroupByCategory
-// ---------------------------------------------------------------------------
 
 func TestGroupByCategory(t *testing.T) {
 	results := []scraper.BookResult{
@@ -525,10 +465,6 @@ func TestGroupByCategory(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 14. TestGroupByCategory_Empty
-// ---------------------------------------------------------------------------
-
 func TestGroupByCategory_Empty(t *testing.T) {
 	used, new_ := GroupByCategory(nil)
 	if used != nil {
@@ -546,10 +482,6 @@ func TestGroupByCategory_Empty(t *testing.T) {
 		t.Errorf("expected nil new slice for empty input, got %v", new2)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 15. TestGroupByCategory_OnlyUsed
-// ---------------------------------------------------------------------------
 
 func TestGroupByCategory_OnlyUsed(t *testing.T) {
 	results := []scraper.BookResult{
@@ -575,10 +507,6 @@ func TestGroupByCategory_OnlyUsed(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 16. TestGroupByCategory_OnlyNew
-// ---------------------------------------------------------------------------
-
 func TestGroupByCategory_OnlyNew(t *testing.T) {
 	results := []scraper.BookResult{
 		{Title: "New A", Category: scraper.NewBook},
@@ -599,10 +527,6 @@ func TestGroupByCategory_OnlyNew(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 17. TestFilterByRelevance
-// ---------------------------------------------------------------------------
-
 func TestFilterByRelevance(t *testing.T) {
 	results := []scraper.BookResult{
 		{Title: "Suç ve Ceza", Relevance: 0.9},
@@ -620,10 +544,6 @@ func TestFilterByRelevance(t *testing.T) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// 18. TestScoreAndFilterResults
-// ---------------------------------------------------------------------------
 
 func TestScoreAndFilterResults(t *testing.T) {
 	results := []scraper.BookResult{
