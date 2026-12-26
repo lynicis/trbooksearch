@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/lynicis/actup/main/schema.json
+
+pins: {}
+
+actions:
+  actions/checkout: v7
+  actions/setup-go: v7
+  golangci/golangci-lint-action: v9
+  goreleaser/goreleaser-action: v7
