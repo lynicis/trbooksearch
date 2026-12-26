@@ -2,8 +2,9 @@ package scraper
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
-	"math/rand"
+	"math/big"
 	"strings"
 	"time"
 
@@ -72,7 +73,11 @@ var userAgents = []string{
 
 // RandomUserAgent returns a random browser User-Agent string.
 func RandomUserAgent() string {
-	return userAgents[rand.Intn(len(userAgents))]
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(len(userAgents))))
+	if err != nil {
+		return userAgents[0]
+	}
+	return userAgents[n.Int64()]
 }
 
 // launchBrowser starts a fresh isolated headless Chromium instance.

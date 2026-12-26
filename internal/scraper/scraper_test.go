@@ -5,10 +5,6 @@ import (
 	"testing"
 )
 
-// ---------------------------------------------------------------------------
-// ParsePrice
-// ---------------------------------------------------------------------------
-
 func TestParsePrice(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -52,10 +48,6 @@ func TestParsePrice(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Category.String
-// ---------------------------------------------------------------------------
-
 func TestCategoryString(t *testing.T) {
 	tests := []struct {
 		name string
@@ -84,10 +76,6 @@ func TestCategoryStringUnknownValue(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// SearchType constants
-// ---------------------------------------------------------------------------
-
 func TestSearchTypeConstants(t *testing.T) {
 	if TitleSearch != 0 {
 		t.Errorf("TitleSearch = %d, want 0", TitleSearch)
@@ -104,10 +92,6 @@ func TestSearchTypeOrdering(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Category constants
-// ---------------------------------------------------------------------------
-
 func TestCategoryConstants(t *testing.T) {
 	if UsedBook != 0 {
 		t.Errorf("UsedBook = %d, want 0", UsedBook)
@@ -116,10 +100,6 @@ func TestCategoryConstants(t *testing.T) {
 		t.Errorf("NewBook = %d, want 1", NewBook)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// RandomUserAgent
-// ---------------------------------------------------------------------------
 
 func TestRandomUserAgentNonEmpty(t *testing.T) {
 	for i := 0; i < 50; i++ {
@@ -158,10 +138,6 @@ func TestRandomUserAgentVariety(t *testing.T) {
 		t.Errorf("expected at least 2 distinct user agents in 200 calls, got %d", len(seen))
 	}
 }
-
-// ---------------------------------------------------------------------------
-// BookResult struct
-// ---------------------------------------------------------------------------
 
 func TestBookResultFields(t *testing.T) {
 	br := BookResult{

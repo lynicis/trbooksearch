@@ -94,10 +94,6 @@ func (l *Letgo) Search(ctx context.Context, query string, searchType scraper.Sea
 			seller = "letgo satıcı"
 		}
 
-		// Post-filter: only keep results relevant to the query.
-		// NOTE: Letgo's search often returns irrelevant items (popular/recent listings
-		// rather than query-matched results). This filter is essential but may result
-		// in 0 results for niche queries like specific book titles.
 		if title == "" || price <= 0 {
 			return
 		}

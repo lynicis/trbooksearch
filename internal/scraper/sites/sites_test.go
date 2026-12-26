@@ -13,10 +13,6 @@ import (
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
-// ---------------------------------------------------------------------------
-// helpers: mock Firecrawl server
-// ---------------------------------------------------------------------------
-
 // newMockFirecrawl spins up an httptest server that returns the given HTML
 // in Firecrawl's /v1/scrape response format, then creates a real
 // FirecrawlClient pointing at that server.
@@ -53,10 +49,6 @@ func newMockFirecrawlError(t *testing.T) (*scraper.FirecrawlClient, *httptest.Se
 	fc := scraper.NewFirecrawlClient("test-key", srv.URL)
 	return fc, srv
 }
-
-// ===========================================================================
-// Registry tests
-// ===========================================================================
 
 func TestAllScrapers_Default(t *testing.T) {
 	scrapers := AllScrapers(5, false)
@@ -110,10 +102,6 @@ func TestAllScrapers_LimitPropagation(t *testing.T) {
 		}
 	}
 }
-
-// ===========================================================================
-// Per-scraper Name, SiteCategory, SetFirecrawl tests
-// ===========================================================================
 
 func TestNadirkitap_Name(t *testing.T) {
 	s := NewNadirkitap(5)
@@ -391,14 +379,6 @@ func TestPandora_SetFirecrawl(t *testing.T) {
 	}
 }
 
-// ===========================================================================
-// Helper function tests
-// ===========================================================================
-
-// ---------------------------------------------------------------------------
-// resolveNadirkitapURL
-// ---------------------------------------------------------------------------
-
 func TestResolveNadirkitapURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -421,10 +401,6 @@ func TestResolveNadirkitapURL(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// extractNadirkitapPublisher
-// ---------------------------------------------------------------------------
 
 func TestExtractNadirkitapPublisher(t *testing.T) {
 	tests := []struct {
@@ -470,10 +446,6 @@ func TestExtractNadirkitapPublisher(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// extractNadirkitapCargo
-// ---------------------------------------------------------------------------
 
 func TestExtractNadirkitapCargo(t *testing.T) {
 	tests := []struct {
@@ -528,10 +500,6 @@ func TestExtractNadirkitapCargo(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// buildTrendyolURL
-// ---------------------------------------------------------------------------
-
 func TestBuildTrendyolURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -553,10 +521,6 @@ func TestBuildTrendyolURL(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// firstNonEmpty
-// ---------------------------------------------------------------------------
 
 func TestFirstNonEmpty(t *testing.T) {
 	tests := []struct {
@@ -580,10 +544,6 @@ func TestFirstNonEmpty(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// resolveHepsiburadaURL
-// ---------------------------------------------------------------------------
 
 func TestResolveHepsiburadaURL(t *testing.T) {
 	tests := []struct {
@@ -615,10 +575,6 @@ func TestResolveHepsiburadaURL(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// buildPriceString
-// ---------------------------------------------------------------------------
-
 func TestBuildPriceString(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -641,10 +597,6 @@ func TestBuildPriceString(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// resolveAmazonURL
-// ---------------------------------------------------------------------------
 
 func TestResolveAmazonURL(t *testing.T) {
 	tests := []struct {
@@ -669,10 +621,6 @@ func TestResolveAmazonURL(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// resolveLetgoURL
-// ---------------------------------------------------------------------------
-
 func TestResolveLetgoURL(t *testing.T) {
 	tests := []struct {
 		name string
@@ -693,10 +641,6 @@ func TestResolveLetgoURL(t *testing.T) {
 		})
 	}
 }
-
-// ---------------------------------------------------------------------------
-// extractGardropsTitle
-// ---------------------------------------------------------------------------
 
 func TestExtractGardropsTitle(t *testing.T) {
 	tests := []struct {
@@ -731,10 +675,6 @@ func TestExtractGardropsTitle(t *testing.T) {
 		})
 	}
 }
-
-// ===========================================================================
-// Firecrawl-only scrapers: nil firecrawl returns error
-// ===========================================================================
 
 func TestLetgo_Search_NilFirecrawl(t *testing.T) {
 	s := NewLetgo(5)
@@ -790,14 +730,6 @@ func TestPandora_Search_NilFirecrawl(t *testing.T) {
 		t.Errorf("error should mention Firecrawl, got: %s", err.Error())
 	}
 }
-
-// ===========================================================================
-// Integration tests: Search() with mock Firecrawl
-// ===========================================================================
-
-// ---------------------------------------------------------------------------
-// Nadirkitap Search
-// ---------------------------------------------------------------------------
 
 func TestNadirkitap_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -926,10 +858,6 @@ func TestNadirkitap_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Kitapyurdu Search
-// ---------------------------------------------------------------------------
-
 func TestKitapyurdu_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
 		<div class="ky-product">
@@ -1006,10 +934,6 @@ func TestKitapyurdu_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil results for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Trendyol Search
-// ---------------------------------------------------------------------------
 
 func TestTrendyol_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -1132,10 +1056,6 @@ func TestTrendyol_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Hepsiburada Search
-// ---------------------------------------------------------------------------
-
 func TestHepsiburada_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
 		<article class="productCard-module_article_xyz">
@@ -1230,10 +1150,6 @@ func TestHepsiburada_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Amazon Search
-// ---------------------------------------------------------------------------
 
 func TestAmazon_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -1394,10 +1310,6 @@ func TestAmazon_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Bkmkitap Search
-// ---------------------------------------------------------------------------
-
 func TestBkmkitap_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
 		<div class="waw-product" data-price="32,50">
@@ -1466,10 +1378,6 @@ func TestBkmkitap_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Idefix Search
-// ---------------------------------------------------------------------------
 
 func TestIdefix_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -1545,10 +1453,6 @@ func TestIdefix_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Letgo Search
-// ---------------------------------------------------------------------------
 
 func TestLetgo_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -1678,10 +1582,6 @@ func TestLetgo_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Dolap Search
-// ---------------------------------------------------------------------------
-
 func TestDolap_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
 		<div class="col-xs-6 col-md-4">
@@ -1779,10 +1679,6 @@ func TestDolap_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Gardrops Search
-// ---------------------------------------------------------------------------
 
 func TestGardrops_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
@@ -1912,10 +1808,6 @@ func TestGardrops_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// DR Search
-// ---------------------------------------------------------------------------
-
 func TestDR_Search_WithMockFirecrawl(t *testing.T) {
 	html := `<html><body>
 		<div class="prd-list-item">
@@ -2016,10 +1908,6 @@ func TestDR_Search_EmptyHTML(t *testing.T) {
 		t.Errorf("expected nil for empty HTML, got %v", results)
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Pandora Search
-// ---------------------------------------------------------------------------
 
 func TestPandora_Search_WithMockFirecrawl(t *testing.T) {
 	// Mirrors the real pandora.com.tr search card structure: an anchor to
@@ -2138,10 +2026,6 @@ func TestPandora_Search_EmptyHTML(t *testing.T) {
 	}
 }
 
-// ===========================================================================
-// Limit enforcement tests
-// ===========================================================================
-
 func TestNadirkitap_Search_RespectsLimit(t *testing.T) {
 	html := `<html><body>
 		<div class="productsListHover">
@@ -2207,10 +2091,6 @@ func TestTrendyol_Search_RespectsLimit(t *testing.T) {
 		t.Errorf("expected 2 results (1 product * 2), got %d", len(results))
 	}
 }
-
-// ===========================================================================
-// Firecrawl error propagation tests
-// ===========================================================================
 
 func TestNadirkitap_Search_FirecrawlError(t *testing.T) {
 	fc, srv := newMockFirecrawlError(t)
@@ -2404,10 +2284,6 @@ func TestPandora_Search_FirecrawlError(t *testing.T) {
 	}
 }
 
-// ===========================================================================
-// Context cancellation tests
-// ===========================================================================
-
 func TestSearch_CancelledContext(t *testing.T) {
 	fc, srv := newMockFirecrawl(t, "<html></html>")
 	defer srv.Close()
@@ -2423,10 +2299,6 @@ func TestSearch_CancelledContext(t *testing.T) {
 		t.Fatal("expected error for cancelled context")
 	}
 }
-
-// ===========================================================================
-// Interface compliance tests
-// ===========================================================================
 
 func TestScraperInterfaceCompliance(t *testing.T) {
 	scrapers := AllScrapers(5, true)
@@ -2456,10 +2328,6 @@ var (
 	_ scraper.Scraper = (*DR)(nil)
 	_ scraper.Scraper = (*Pandora)(nil)
 )
-
-// ===========================================================================
-// Multiple products tests
-// ===========================================================================
 
 func TestKitapyurdu_Search_MultipleProducts(t *testing.T) {
 	html := `<html><body>
@@ -2529,10 +2397,6 @@ func TestHepsiburada_Search_MultipleProducts(t *testing.T) {
 		t.Fatalf("expected 4 results (2 products * 2), got %d", len(results))
 	}
 }
-
-// ===========================================================================
-// Edge case: skip items without price or title
-// ===========================================================================
 
 func TestAmazon_Search_SkipsNoPrice(t *testing.T) {
 	html := `<html><body>
@@ -2604,10 +2468,6 @@ func TestDolap_Search_FiltersNonMatchingQuery(t *testing.T) {
 	}
 }
 
-// ===========================================================================
-// TotalPrice calculation tests
-// ===========================================================================
-
 func TestTotalPriceCalculation(t *testing.T) {
 	html := `<html><body>
 		<div class="ky-product">
@@ -2644,10 +2504,6 @@ func TestTotalPriceCalculation(t *testing.T) {
 		t.Errorf("free cargo total = %f, want %f (price only)", rFree.TotalPrice, rFree.Price)
 	}
 }
-
-// ===========================================================================
-// Test utility helpers
-// ===========================================================================
 
 func contains(s, substr string) bool {
 	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
