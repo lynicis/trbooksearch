@@ -1,171 +1,51 @@
 package tui
 
 import (
-	"context"
+	"strings"
 	"time"
 
 	"github.com/lynicis/trbooksearch/internal/engine"
+	"github.com/lynicis/trbooksearch/internal/offer"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 )
 
-// refreshViewport re-applies filter/sort and updates the viewport content.
-func (m *Model) refreshViewport() {
-	filtered := applyFilter(m.results.Results, m.filterInput.Value(), m.filterColumn)
-	sorted := applySort(filtered, m.sortColumn, m.sortDirection)
-	content := renderFilteredResultsContent(sorted, m.results, m.grouped, m.elapsed)
-	m.viewport.SetContent(content)
-}
-
 // Messages
 
-type searchStartMsg struct{}
+type eventMsg engine.Event
 
-type siteStatusMsg engine.SiteStatus
-
-type searchDoneMsg engine.SearchResult
+type streamEndMsg struct{}
 
 type tickMsg time.Time
 
-// Init returns the initial commands: start spinner, start search, start tick.
+// Init starts the spinner, the event listener and the elapsed timer.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
-		m.spinner.Tick,
-		func() tea.Msg { return searchStartMsg{} },
-		tickCmd(),
-	)
+	return tea.Batch(m.spinner.Tick, listenEvents(m.events), tickCmd())
+}
+
+// listenEvents returns one event, or the end of the stream.
+func listenEvents(ch <-chan engine.Event) tea.Cmd {
+	return func() tea.Msg {
+		ev, ok := <-ch
+		if !ok {
+			return streamEndMsg{}
+		}
+		return eventMsg(ev)
+	}
+}
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
 }
 
 // Update handles all incoming messages.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	var cmds []tea.Cmd
-
 	switch msg := msg.(type) {
-
 	case tea.KeyPressMsg:
-		// When filter is active, delegate to textinput
-		if m.filterActive {
-			switch msg.String() {
-			case "ctrl+c":
-				m.Quitting = true
-				return m, tea.Quit
-			case "escape":
-				m.filterActive = false
-				m.filterInput.Reset()
-				m.filterInput.Blur()
-				m.refreshViewport()
-				// Restore viewport height
-				vpHeight := m.height - m.reservedLines()
-				if vpHeight < 1 {
-					vpHeight = 1
-				}
-				m.viewport.SetHeight(vpHeight)
-				return m, nil
-			case "enter":
-				m.filterActive = false
-				m.filterInput.Blur()
-				// Keep filter text active, just exit input mode
-				// Restore viewport height (filter bar hidden but filter still applied)
-				vpHeight := m.height - m.reservedLines()
-				if vpHeight < 1 {
-					vpHeight = 1
-				}
-				m.viewport.SetHeight(vpHeight)
-				return m, nil
-			default:
-				var cmd tea.Cmd
-				m.filterInput, cmd = m.filterInput.Update(msg)
-				m.refreshViewport()
-				return m, cmd
-			}
-		}
-
-		// Normal mode keys (filter NOT active)
-		switch msg.String() {
-		case "q", "ctrl+c":
-			m.Quitting = true
-			return m, tea.Quit
-		case "escape":
-			// Clear confirmed filter if one exists
-			if !m.searching && m.filterInput.Value() != "" {
-				m.filterInput.Reset()
-				m.filterColumn = -1
-				m.refreshViewport()
-				vpHeight := m.height - m.reservedLines()
-				if vpHeight < 1 {
-					vpHeight = 1
-				}
-				m.viewport.SetHeight(vpHeight)
-				return m, nil
-			}
-		case "/":
-			if !m.searching {
-				m.filterActive = true
-				m.filterColumn = -1
-				m.filterInput.Placeholder = "filtre..."
-				cmd := m.filterInput.Focus()
-				m.filterInput.SetValue("")
-				vpHeight := m.height - m.reservedLines()
-				if vpHeight < 1 {
-					vpHeight = 1
-				}
-				m.viewport.SetHeight(vpHeight)
-				return m, cmd
-			}
-		case "1", "2", "3", "4", "5", "6", "7", "8":
-			if !m.searching {
-				col := int(msg.String()[0] - '1') // "1"->0, "8"->7
-				m.filterActive = true
-				m.filterColumn = col
-				colNames := []string{"Site", "Başlık", "Yazar", "Satıcı", "Fiyat", "Kargo", "Toplam", "Alaka"}
-				m.filterInput.Placeholder = colNames[col] + " filtre..."
-				cmd := m.filterInput.Focus()
-				m.filterInput.SetValue("")
-				vpHeight := m.height - m.reservedLines()
-				if vpHeight < 1 {
-					vpHeight = 1
-				}
-				m.viewport.SetHeight(vpHeight)
-				return m, cmd
-			}
-		case "s":
-			if !m.searching {
-				sortCols := []int{-1, colIdxSite, colIdxTitle, colIdxAuthor, colIdxSeller, colIdxTotal, colIdxRelevance}
-				current := -1
-				for i, c := range sortCols {
-					if c == m.sortColumn {
-						current = i
-						break
-					}
-				}
-				next := (current + 1) % len(sortCols)
-				m.sortColumn = sortCols[next]
-				if m.sortColumn == -1 {
-					m.sortDirection = 2
-				} else {
-					m.sortDirection = 0
-				}
-				m.refreshViewport()
-				return m, nil
-			}
-		case "S":
-			if !m.searching && m.sortColumn != -1 {
-				m.sortDirection = (m.sortDirection + 1) % 3
-				if m.sortDirection == 2 {
-					m.sortColumn = -1
-				}
-				m.refreshViewport()
-				return m, nil
-			}
-		case "r":
-			if !m.searching {
-				m.sortColumn = -1
-				m.sortDirection = 2
-				m.refreshViewport()
-				return m, nil
-			}
-		}
+		return m.updateKey(msg)
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -177,104 +57,217 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if !m.viewportReady {
-			m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(vpHeight))
-			m.viewport.SetContent("")
+			m.viewport = viewport.New(viewport.WithWidth(vpWidth), viewport.WithHeight(vpHeight))
 			m.viewportReady = true
 		} else {
-			m.viewport.SetWidth(m.width)
+			m.viewport.SetWidth(vpWidth)
 			m.viewport.SetHeight(vpHeight)
 		}
-
-		// If results are already loaded, re-render into the viewport
-		if !m.searching && len(m.results.Results) > 0 {
-			m.refreshViewport()
-		}
-
+		m.syncViewport()
 		return m, nil
 
-	case searchStartMsg:
-		m.startTime = time.Now()
-		m.searching = true
-
-		statusCh := make(chan engine.SiteStatus, len(m.engine.Scrapers())*2)
-		m.statusCh = statusCh
-
-		return m, tea.Batch(
-			listenForStatus(statusCh),
-			runSearch(m.engine, m.ctx, m.searchOpts, statusCh),
-		)
-
-	case siteStatusMsg:
-		status := engine.SiteStatus(msg)
-		m.statuses[status.Site] = status
-		if m.statusCh != nil {
-			return m, listenForStatus(m.statusCh)
+	case eventMsg:
+		m.applyEvent(engine.Event(msg))
+		if m.searching {
+			return m, listenEvents(m.events)
 		}
 		return m, nil
 
-	case searchDoneMsg:
-		m.results = engine.SearchResult(msg)
+	case streamEndMsg:
 		m.searching = false
-		m.statusCh = nil
-		m.elapsed = time.Since(m.startTime)
-		// Recalculate viewport height now that results are loaded
-		// (cheapest 3 panel takes space that wasn't accounted for during initial setup)
-		vpHeight := m.height - m.reservedLines()
-		if vpHeight < 1 {
-			vpHeight = 1
-		}
-		m.viewport.SetHeight(vpHeight)
-		m.refreshViewport()
-		m.viewport.GotoTop()
+		m.elapsed = time.Since(m.start)
+		m.syncViewport()
 		return m, nil
 
 	case tickMsg:
 		if m.searching {
-			m.elapsed = time.Since(m.startTime)
+			m.elapsed = time.Since(m.start)
 			return m, tickCmd()
 		}
 		return m, nil
 	}
 
-	// While searching, update spinner
 	if m.searching {
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
 		return m, cmd
 	}
-
-	// After search, delegate to viewport for scrolling
-	if m.viewportReady && !m.searching {
-		var cmd tea.Cmd
-		m.viewport, cmd = m.viewport.Update(msg)
-		cmds = append(cmds, cmd)
-	}
-
-	return m, tea.Batch(cmds...)
+	return m, nil
 }
 
-// listenForStatus reads a single status update from the channel.
-func listenForStatus(statusCh chan engine.SiteStatus) tea.Cmd {
-	return func() tea.Msg {
-		status, ok := <-statusCh
-		if !ok {
-			return nil
+// viewportHeight is the space left after the rendered panels and the footer.
+func (m Model) viewportHeight() int {
+	var panels strings.Builder
+	m.renderPanels(&panels)
+	h := m.height - countLines(panels.String()) - 1
+	if h < 1 {
+		return 1
+	}
+	return h
+}
+
+func (m Model) updateKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.filterActive {
+		switch msg.String() {
+		case "ctrl+c":
+			m.Quitting = true
+			return m, tea.Quit
+		case "esc":
+			m.filterActive = false
+			m.filterInput.Reset()
+			m.filterInput.Blur()
+			m.filterColumn = -1
+			m.refreshViewport()
+			return m, nil
+		case "enter":
+			m.filterActive = false
+			m.filterInput.Blur()
+			m.refreshViewport()
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.filterInput, cmd = m.filterInput.Update(msg)
+			m.refreshViewport()
+			return m, cmd
 		}
-		return siteStatusMsg(status)
 	}
+
+	switch msg.String() {
+	case "q", "ctrl+c":
+		m.Quitting = true
+		return m, tea.Quit
+	case "up":
+		m.moveCursor(-1)
+		return m, nil
+	case "down":
+		m.moveCursor(1)
+		return m, nil
+	case "enter":
+		m.Enter()
+		return m, nil
+	case "d":
+		m.showDetails = !m.showDetails
+		m.syncViewport()
+		return m, nil
+	case "k":
+		m.showSkipped = !m.showSkipped
+		m.syncViewport()
+		return m, nil
+	case "esc":
+		if m.filterInput.Value() != "" {
+			m.filterInput.Reset()
+			m.filterColumn = -1
+			m.refreshViewport()
+		}
+		return m, nil
+	case "/":
+		m.filterActive = true
+		m.filterColumn = -1
+		m.filterInput.Placeholder = "filtre..."
+		m.filterInput.SetValue("")
+		m.syncViewport()
+		return m, m.filterInput.Focus()
+	case "1", "2", "3", "4", "5", "6", "7", "8":
+		col := int(msg.String()[0] - '1')
+		m.filterActive = true
+		m.filterColumn = col
+		m.filterInput.Placeholder = columnNames[col] + " filtre..."
+		m.filterInput.SetValue("")
+		m.syncViewport()
+		return m, m.filterInput.Focus()
+	case "s":
+		sortCols := []int{-1, colIdxSite, colIdxTitle, colIdxAuthor, colIdxSeller, colIdxTotal, colIdxRelevance}
+		current := -1
+		for i, c := range sortCols {
+			if c == m.sortColumn {
+				current = i
+				break
+			}
+		}
+		m.sortColumn = sortCols[(current+1)%len(sortCols)]
+		if m.sortColumn == -1 {
+			m.sortDirection = 2
+		} else {
+			m.sortDirection = 0
+		}
+		m.refreshViewport()
+		return m, nil
+	case "S":
+		if m.sortColumn != -1 {
+			m.sortDirection = (m.sortDirection + 1) % 3
+			if m.sortDirection == 2 {
+				m.sortColumn = -1
+			}
+			m.refreshViewport()
+		}
+		return m, nil
+	case "r":
+		m.sortColumn = -1
+		m.sortDirection = 2
+		m.refreshViewport()
+		return m, nil
+	case "pgdown":
+		m.viewport.PageDown()
+		return m, nil
+	case "pgup":
+		m.viewport.PageUp()
+		return m, nil
+	}
+	return m, nil
 }
 
-// runSearch launches the engine search. When done, sends searchDoneMsg.
-func runSearch(eng *engine.Engine, ctx context.Context, opts engine.SearchOptions, statusCh chan engine.SiteStatus) tea.Cmd {
-	return func() tea.Msg {
-		result := eng.Search(ctx, opts, statusCh)
-		return searchDoneMsg(result)
+func (m *Model) moveCursor(delta int) {
+	if len(m.visible) == 0 {
+		return
 	}
+	m.cursor += delta
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	if m.cursor >= len(m.visible) {
+		m.cursor = len(m.visible) - 1
+	}
+	m.selectionID = m.visible[m.cursor].ID
+	m.syncViewport()
 }
 
-// tickCmd returns a command that sends a tickMsg after a short delay.
-func tickCmd() tea.Cmd {
-	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg {
-		return tickMsg(t)
-	})
+// refreshViewport derives the visible rows and leaders from one filtered snapshot.
+// Selection follows the stable offer ID; a disappeared row selects the nearest visible row.
+func (m *Model) refreshViewport() {
+	rows := m.allRows()
+	m.rowCount = len(rows)
+	m.visible = applySort(applyFilter(rows, m.filterInput.Value(), m.filterColumn), m.sortColumn, m.sortDirection)
+	if n := len(m.visible); n > 0 {
+		at := m.cursor
+		if at >= n {
+			at = n - 1
+		}
+		if id := m.selectionID; id != "" {
+			for i := range m.visible {
+				if m.visible[i].ID == id {
+					at = i
+					break
+				}
+			}
+		}
+		m.cursor, m.selectionID = at, m.visible[at].ID
+	} else {
+		m.cursor, m.selectionID = 0, ""
+	}
+	m.syncViewport()
+}
+
+// syncViewport sizes the viewport around the panels actually shown, then redraws rows and leaders.
+func (m *Model) syncViewport() {
+	m.leaders = offer.Cheapest(m.visible, m.selectedGroup(), 3)
+	if !m.viewportReady {
+		return
+	}
+	m.viewport.SetHeight(m.viewportHeight())
+	lines, at := m.renderRows()
+	m.viewport.SetContentLines(lines)
+	m.rowLine = at
+	if m.cursor < len(at) {
+		m.viewport.EnsureVisible(at[m.cursor], 0, 0)
+	}
 }
