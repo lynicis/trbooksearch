@@ -5,13 +5,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"gopkg.in/yaml.v3"
 )
 
-// Config holds the application configuration.
+// Config holds local routing and buyer settings.
 type Config struct {
-	Firecrawl FirecrawlConfig `yaml:"firecrawl"`
+	Firecrawl FirecrawlConfig       `yaml:"firecrawl"`
+	Proxy     ProxyConfig           `yaml:"proxy,omitempty"`
+	Sites     map[string]SiteConfig `yaml:"sites,omitempty"`
+	Loyalty   LoyaltyConfig         `yaml:"loyalty,omitempty"`
+	Delivery  DeliveryConfig        `yaml:"delivery,omitempty"`
 }
 
 // FirecrawlConfig holds Firecrawl-specific settings.
@@ -20,7 +25,73 @@ type FirecrawlConfig struct {
 	APIURL string `yaml:"api_url"`
 }
 
+// ProxyConfig holds the default proxy settings by environment variable name.
+type ProxyConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	URLEnv  string `yaml:"url_env,omitempty"`
+}
+
+// SiteConfig overrides proxy settings for one platform.
+type SiteConfig struct {
+	Proxy  string `yaml:"proxy,omitempty"`
+	URLEnv string `yaml:"url_env,omitempty"`
+}
+
+// LoyaltyConfig holds the reader's opted-in memberships.
+type LoyaltyConfig struct {
+	AmazonPrime        bool `yaml:"amazon_prime,omitempty"`
+	HepsiburadaPremium bool `yaml:"hepsiburada_premium,omitempty"`
+	TrendyolElite      bool `yaml:"trendyol_elite,omitempty"`
+}
+
+// DeliveryConfig describes a destination at city and district granularity.
+type DeliveryConfig struct {
+	City     string `yaml:"city,omitempty"`
+	District string `yaml:"district,omitempty"`
+}
+
+// Route is the effective proxy mode and environment variable name for a platform.
+type Route struct {
+	Mode   string
+	URLEnv string
+}
+
 const appName = "trbooksearch"
+
+var proxyEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// Route validates only the selected site's effective settings and never reads the proxy URL.
+func (c Config) Route(site string) (Route, error) {
+	override := c.Sites[site]
+	mode := override.Proxy
+	if mode == "" {
+		mode = "disabled"
+		if c.Proxy.Enabled {
+			mode = "optional"
+		}
+	}
+
+	urlEnv := override.URLEnv
+	if urlEnv == "" && mode != "disabled" {
+		urlEnv = c.Proxy.URLEnv
+	}
+	if urlEnv != "" && !proxyEnvName.MatchString(urlEnv) {
+		return Route{}, errors.New("url_env geçerli bir ortam değişkeni adı olmalı")
+	}
+
+	switch mode {
+	case "disabled":
+		return Route{Mode: mode}, nil
+	case "required":
+		if urlEnv == "" {
+			return Route{}, errors.New("zorunlu proxy için url_env belirtilmeli")
+		}
+	case "optional":
+	default:
+		return Route{}, errors.New("proxy modu disabled, required veya optional olmalı")
+	}
+	return Route{Mode: mode, URLEnv: urlEnv}, nil
+}
 
 // Load reads the config file from the XDG config directory.
 // Returns a zero Config if the file doesn't exist (not an error).
@@ -44,7 +115,7 @@ func loadFrom(configDir string) (Config, error) {
 		}
 		return Config{}, fmt.Errorf("opening config dir: %w", err)
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	data, err := root.ReadFile(relPath)
 	if err != nil {
@@ -56,7 +127,8 @@ func loadFrom(configDir string) (Config, error) {
 
 	var cfg Config
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parsing config %s: %w", path, err)
+		// YAML errors may quote secret-bearing values.
+		return Config{}, fmt.Errorf("geçersiz YAML yapılandırması: %s", path)
 	}
 
 	// Default API URL
