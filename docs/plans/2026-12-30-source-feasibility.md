@@ -72,3 +72,17 @@ The timings in the following tables are **for `/robots.txt` only**, not product 
 - In a non-forwarding local test, authenticated Blood Browser 0.1.8 rejected a per-job proxy with HTTP 403 (`private targets and proxies are disabled`) before contacting the listener. Its CLI sent `CONNECT example.invalid:443` to the listener, which deliberately rejected the tunnel. This verifies routing only, not TLS, credentials, or successful proxied browsing. The [service policy](https://github.com/context-dot-dev/blood-browser/blob/main/packaging/README.md) couples per-job proxy permission to private-network access. Do not relax it for ordinary jobs. Keep control endpoints local and authenticated; [workers are not a security sandbox](https://github.com/context-dot-dev/blood-browser/blob/main/SECURITY.md).
 - Proposed boundary: route plain HTTP clients through the configured proxy. For sites requiring both rendering and proxying, use a separately isolated renderer with restricted egress or mark the route unavailable. Never expose credentials in command arguments, logs, or shared cache records. Do not silently send a proxy-required query directly or to a cloud provider.
 - If Blood Browser is missing, warn once, ask the user to [download and install it](https://bloodbrowser.context.dev/docs/install), and keep eligible HTTP sources running. No automatic download. `doctor` should distinguish missing software, source policy, transport failure, parsing failure and confirmed empty results.
+
+## Implementation verification — 2026-12-30
+
+Opt-in `TestLiveSources` ran against **BKM Kitap only**, with direct HTTP and ordinary Blood Browser 0.1.8. It used no cache, proxy, cloud provider, or account. Each row is one trial against one source; timings are not service guarantees.
+
+| Query | Method | Outcome | Elapsed |
+| --- | --- | --- | ---: |
+| `Dune` | HTTP | 11 matching or related offers; reference edition verified; incomplete coverage | 750 ms |
+| ISBN `9786053754794` | HTTP | One exact offer; incomplete coverage | 581 ms |
+| `trbsnoresultxcy741092` | HTTP, then Blood | Confirmed empty in the mounted search results | 4.15 s |
+
+Both positive queries found the reference offer within 3 seconds. All three trials completed within 10 seconds, with no deadline failures. The reference listing showed **516.00 TRY** before shipping and mandatory fees; neither charge was verified, so it did not enter the payable-price ranking. A sequel returned by the title search did not qualify for the reference edition’s comparison.
+
+BKM remains **Partial**. No marketplace or second-hand source is cleared for live use. Isolated proxy rendering and the paid fallback were not exercised and are not qualified; no source was promoted on the strength of offline tests.

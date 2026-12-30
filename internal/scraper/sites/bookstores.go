@@ -17,6 +17,7 @@ import (
 
 type bookstoreAdapter struct {
 	domain, search, wait, empty string
+	emptyScope                  string
 	parse                       func(*goquery.Document) bookstoreRows
 	detail                      func(*goquery.Document, string) (offer.Offer, bool)
 	requireCount                bool
@@ -142,7 +143,11 @@ func (a bookstoreAdapter) read(
 	rendered := page.Method == "blood" || page.Method == "blood-proxy" || page.Method == "firecrawl" ||
 		page.Method == "" && req.Render
 	if rows.seen == 0 && !continuing && (!a.requireCount || rendered) {
-		result.empty = bookstoreVisibleText(doc, a.empty)
+		root := doc.Find("body")
+		if a.emptyScope != "" {
+			root = root.Find(a.emptyScope)
+		}
+		result.empty = bookstoreVisibleText(root, a.empty)
 	}
 	return result, nil
 }
@@ -272,12 +277,10 @@ func (a bookstoreAdapter) enrich(
 	var found bool
 	if a.detail != nil {
 		detail, found = a.detail(doc, listing.URL)
+	} else {
+		detail, found = a.bookDetail(doc, listing.URL)
 	}
-	if !found {
-		detail.Title = bookstoreText(doc.Selection, "h1")
-		bookstoreReadFacts(&detail, doc.Selection)
-	}
-	if !strings.EqualFold(detail.Seller, listing.Seller) ||
+	if !found || !strings.EqualFold(detail.Seller, listing.Seller) ||
 		relevance.NormalizeTurkish(detail.Title) != relevance.NormalizeTurkish(listing.Title) {
 		return nil
 	}
@@ -318,6 +321,35 @@ func (a bookstoreAdapter) enrich(
 		bookstoreRecord(listing, "price", detail.Evidence["price"])
 	}
 	return nil
+}
+
+const bookstoreBookScope = `[itemscope][itemtype~="https://schema.org/Book"]`
+const bookstoreProductScope = `[itemscope][itemtype~="https://schema.org/Product"]`
+
+func (a bookstoreAdapter) bookDetail(doc *goquery.Document, link string) (offer.Offer, bool) {
+	var match *goquery.Selection
+	for _, book := range doc.Find(bookstoreBookScope).EachIter() {
+		// Do not borrow fields from embedded product or recommendation scopes.
+		if !bookstoreVisible(book) || book.Find(bookstoreBookScope+","+bookstoreProductScope).Length() != 0 {
+			continue
+		}
+		urls := book.Find(`[itemprop~="url"]`).FilterFunction(func(_ int, field *goquery.Selection) bool {
+			return field.Closest("[itemscope]").Get(0) == book.Get(0)
+		})
+		if urls.Length() != 1 || productURL(a.domain, bookstoreValue(urls)) != link {
+			continue
+		}
+		if match != nil {
+			return offer.Offer{}, false
+		}
+		match = book
+	}
+	if match == nil {
+		return offer.Offer{}, false
+	}
+	o := offer.Offer{Title: bookstoreText(match, "h1")}
+	bookstoreReadFacts(&o, match)
+	return o, true
 }
 
 func bookstoreDetailScore(q offer.Query, o *offer.Offer) float64 {

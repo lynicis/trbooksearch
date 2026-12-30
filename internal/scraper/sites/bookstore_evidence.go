@@ -250,9 +250,9 @@ func bookstorePrice(s *goquery.Selection) string {
 	return ""
 }
 
-func bookstoreVisibleText(doc *goquery.Document, phrases string) bool {
+func bookstoreVisibleText(root *goquery.Selection, phrases string) bool {
 	wanted := strings.Split(phrases, "|")
-	for _, s := range doc.Find("body p,body div,body span,body section,body h1,body h2,body h3,body [role]").EachIter() {
+	for _, s := range root.Find("p,div,span,section,h1,h2,h3,[role]").EachIter() {
 		if !bookstoreVisible(s) {
 			continue
 		}

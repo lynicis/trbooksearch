@@ -16,7 +16,7 @@ go build -o trbooksearch .
 
 [Published releases](https://github.com/lynicis/trbooksearch/releases) may predate this search model. The release targets are Linux, macOS and Windows, on amd64 and arm64.
 
-HTTP searches need neither a browser nor a paid account. An ambiguous page may require [Blood Browser](https://bloodbrowser.context.dev/docs/install). Install `blood-browser` on `PATH` to enable local rendering. If it is missing, the app asks you to download it and continues where possible. It does not download software, use your browser profile or start a different browser.
+HTTP searches need neither a browser nor a paid account. An ambiguous page may require [Blood Browser](https://bloodbrowser.context.dev/docs/install). Install `blood-browser` on `PATH` to enable local rendering on Linux or macOS. The local Blood 0.1.8 service is not supported on native Windows; HTTP search still works there. If Blood Browser is missing on a supported platform, the app asks you to download it and continues where possible. It does not download software, use your browser profile or start a different browser.
 
 ## Check coverage first
 
@@ -47,7 +47,8 @@ HTTP searches need neither a browser nor a paid account. An ambiguous page may r
 | `/` or `1`–`8` | Filter all text or a column |
 | `s` / `S` | Change sort column / reverse direction |
 | Enter | Open the selected listing, or confirm a filter |
-| Esc | Leave filtering |
+| `d` / `k` | Toggle offer details / skipped-source reasons |
+| Esc | Leave or clear filtering |
 | `q` / Ctrl-C | Quit and cancel outstanding work |
 
 ## Optional settings
@@ -72,6 +73,8 @@ delivery:
 ```
 
 Keep the actual HTTP, HTTPS or SOCKS5 proxy URL and credentials in the named environment variable, not in YAML. A site inherits global settings unless overridden. `disabled` uses no proxy. `optional` tries direct access first, then the configured proxy for transient failures. `required` uses only the proxy, never direct access or Firecrawl. A denial, challenge, invalid certificate or rate limit is not permission to try another route.
+
+The configured proxy resolves the store hostname and is responsible for rejecting private or otherwise disallowed destinations. Use a proxy you trust to enforce that policy. `doctor` reports configuration separately from observed results; an optional proxy that was not used has not been tested.
 
 Proxy-backed browser jobs require a separate authenticated service whose network policy permits outbound traffic only through the designated enforcing proxy. Without verified isolation this route is unavailable. Do not enable private-network access on the ordinary local renderer.
 

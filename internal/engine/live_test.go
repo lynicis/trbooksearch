@@ -57,15 +57,19 @@ func TestLiveSources(t *testing.T) {
 					}
 					continue
 				}
-				found := false
+				var referenceGroup string
 				for _, r := range ev.Results {
 					o := r.Offer
 					u, err := url.Parse(o.URL)
 					if err != nil || u.Scheme != "https" || u.User != nil || strings.TrimPrefix(u.Host, "www.") != ev.Site || u.Path == "/" {
 						t.Errorf("%s invalid product link", ev.Site)
 					}
-					if strings.Contains(strings.ToLower(o.Title), "dune mesihi") || tc.id != "" && o.ISBN != isbn {
-						t.Errorf("%s unrelated result: %q", ev.Site, o.Title)
+					if tc.id != "" && o.ISBN != isbn {
+						t.Errorf("%s unrelated ISBN result: %q", ev.Site, o.Title)
+					}
+					if tc.id == "" && strings.EqualFold(o.Title, "Dune Mesihi") &&
+						(r.Match != "unverified" || r.Eligible) {
+						t.Errorf("%s sequel treated as comparable: %q", ev.Site, o.Title)
 					}
 					if o.ISBN != isbn {
 						continue
@@ -74,17 +78,22 @@ func TestLiveSources(t *testing.T) {
 						t.Errorf("%s incomplete edition evidence", ev.Site)
 						continue
 					}
-					if (o.Shipping == nil || o.Fees == nil) && (r.Total != nil || r.Eligible) {
+					if (o.Shipping == nil || o.Fees == nil) && r.Total != nil {
 						t.Errorf("%s guessed payable total", ev.Site)
 					}
-					found = true
+					referenceGroup = r.Group
 					if first == 0 {
 						first = time.Since(start)
 					}
 					t.Logf("%s: price=%d kurus, shipping known=%t fees known=%t", ev.Site, o.Price, o.Shipping != nil, o.Fees != nil)
 				}
-				if !found {
+				if referenceGroup == "" {
 					t.Errorf("%s: reference edition not verified: %s", ev.Site, ev.Reason)
+				}
+				for _, leader := range offer.Cheapest(ev.Results, referenceGroup, 3) {
+					if leader.Offer.ISBN != isbn || leader.Offer.Fees == nil || leader.Offer.Shipping == nil {
+						t.Errorf("%s: different edition or incomplete charges in price ranking", ev.Site)
+					}
 				}
 			}
 			if completed != len(adapters) {

@@ -19,7 +19,11 @@ var bkmProductPath = regexp.MustCompile(`^(?:/kitap)?/[^/]+-[0-9]+/?$`)
 func NewBkmkitap() scraper.Adapter {
 	return bookstoreAdapter{
 		domain: bkmDomain, search: "https://www.bkmkitap.com/arama?q={query}",
-		empty: "Arama kriterlerinize uygun ürün bulunamadı.", parse: bkmSearch, detail: bkmDetail,
+		empty: "Arama kriterlerinize uygun ürün bulunamadı.|Arama kriterlerinize uygun ürün bulunamadı. " +
+			"Yukarıda yer alan aramanıza benzer tahminlere göz atabilir veya kategori menüsünden ilginizi çekenleri inceleyebilirsiniz.",
+		// Only the mounted storefront results widget establishes a rendered empty state.
+		emptyScope: ".ai-search-result[data-v-app]",
+		parse:      bkmSearch, detail: bkmDetail,
 		requireCount: true,
 	}
 }
@@ -212,7 +216,6 @@ func bkmDetail(doc *goquery.Document, productLink string) (offer.Offer, bool) {
 	var matches bookstoreRows
 	bkmNodes(doc, func(node *bkmNode) {
 		if actual, ok := bkmProduct(node); ok && actual.URL == productLink {
-			bookstoreDispatch(&actual, doc.Selection)
 			bkmAdd(&matches, actual)
 		}
 	})

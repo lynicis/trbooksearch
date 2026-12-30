@@ -22,6 +22,15 @@ func TestBookstoreFind(t *testing.T) {
 		{name: "structured offer wins over hidden template", raw: bookstoreFixture(t, "bkm_search.html")},
 		{name: "empty must be rendered", raw: bookstoreFixture(t, "bkm_empty.html"),
 			rendered: bookstoreFixture(t, "bkm_empty.html"), wantEmpty: true},
+		{name: "rendered empty with category suggestion", raw: `<template><div>Arama kriterlerinize uygun ürün bulunamadı.</div></template>`,
+			rendered:  `<section class="ai-search-result" data-v-app><div>Arama kriterlerinize uygun ürün bulunamadı. Yukarıda yer alan aramanıza benzer tahminlere göz atabilir veya kategori menüsünden ilginizi çekenleri inceleyebilirsiniz.</div></section>`,
+			wantEmpty: true},
+		{name: "rendered message outside mounted results is not empty", raw: `<main></main>`,
+			rendered:  `<style>.helper{display:none}</style><p class="helper">Arama kriterlerinize uygun ürün bulunamadı.</p><section class="ai-search-result" data-v-app></section>`,
+			wantError: scraper.LayoutChanged},
+		{name: "hidden mounted result is not empty", raw: `<main></main>`,
+			rendered:  `<section class="ai-search-result" data-v-app hidden><p>Arama kriterlerinize uygun ürün bulunamadı.</p></section>`,
+			wantError: scraper.LayoutChanged},
 		{name: "hidden ancestor is not empty", raw: `<main hidden><p>Arama kriterlerinize uygun ürün bulunamadı.</p></main>`,
 			rendered:  `<main style="DISPLAY: none"><p>Arama kriterlerinize uygun ürün bulunamadı.</p></main>`,
 			wantError: scraper.LayoutChanged},
@@ -256,10 +265,11 @@ func TestBookstoreFindEnrichesOnlyRelevantListing(t *testing.T) {
 <div class="ky-product-title">Dune</div><div class="ky-product-author"><a>Frank Herbert</a></div>
 <div class="ky-product-sell-price">516,00 TL</div></div>`
 	for _, tc := range []struct {
-		name, detail, wantISBN string
+		name, product, elsewhere, wantISBN string
 	}{
-		{"matching seller", `<table><tr><th>ISBN:</th><td>9786053754794</td></tr></table>`, "9786053754794"},
-		{"other seller", `<span itemprop="seller">Diğer Mağaza</span><meta itemprop="isbn" content="9786053754794">`, ""},
+		{"matching seller", `<table><tr><th>ISBN:</th><td>9786053754794</td></tr></table>`, "", "9786053754794"},
+		{"other seller", `<span itemprop="seller">Diğer Mağaza</span><meta itemprop="isbn" content="9786053754794">`, "", ""},
+		{"unrelated recommendation", "", `<aside><article itemscope itemtype="https://schema.org/Book"><meta itemprop="isbn" content="9780804429573"></article></aside>`, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -272,7 +282,8 @@ func TestBookstoreFindEnrichesOnlyRelevantListing(t *testing.T) {
 					if calls != 2 || req.URL != "https://www.kitapyurdu.com/kitap/dune-p-2" {
 						t.Fatalf("unrelated enrichment: %+v", req)
 					}
-					return scraper.Page{HTML: `<h1>Dune</h1>` + tc.detail, FinalURL: req.URL}, nil
+					return scraper.Page{HTML: `<article itemscope itemtype="https://schema.org/Book"><h1>Dune</h1>` +
+						`<link itemprop="url" href="` + req.URL + `">` + tc.product + `</article>` + tc.elsewhere, FinalURL: req.URL}, nil
 				})
 			if err != nil || calls != 2 || len(batch.Offers) != 2 || batch.Offers[1].ISBN != tc.wantISBN || batch.Offers[1].Price != 51600 {
 				t.Fatalf("incorrect enrichment: calls=%d batch=%+v err=%v", calls, batch, err)

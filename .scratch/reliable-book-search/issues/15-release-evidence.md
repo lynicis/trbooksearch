@@ -2,6 +2,8 @@
 
 Status: needs-info
 
+BKM Kitap passed its [authorized live verification](../../../docs/plans/2026-12-30-source-feasibility.md#implementation-verification--2026-12-30) and remains Partial. Broader live coverage is blocked on authorized sources for marketplaces and second-hand listings. Isolated Blood needs a controlled deployment with an independent egress observer; paid Firecrawl qualification requires a controlled fixture and separate consent. Neither route is qualified by the offline checks.
+
 Requires: 13, 14; maintainer-supplied source permissions and approved test infrastructure. Read the [plan and global constraints](../../../docs/superpowers/plans/2026-12-30-reliable-book-search.md) and [spec](../spec.md) first. Resolve any listed decision checkpoint before implementing it.
 
 ## Files
