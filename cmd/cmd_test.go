@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestSetVersionInfo(t *testing.T) {
@@ -61,6 +63,9 @@ func TestSearchCmd_Flags(t *testing.T) {
 		{"author", "string"},
 		{"publisher", "string"},
 		{"min-relevance", "float64"},
+		{"format", "string"},
+		{"collectible", "string"},
+		{"refresh", "bool"},
 	}
 
 	for _, f := range flags {

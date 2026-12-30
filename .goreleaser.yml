@@ -68,8 +68,6 @@ aurs:
       - "Emre Sirmali <lynicis@users.noreply.github.com>"
     license: "MIT"
     skip_upload: true
-    depends:
-      - chromium
     package: |-
       install -Dm755 "./trbooksearch" "${pkgdir}/usr/bin/trbooksearch"
 

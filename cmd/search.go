@@ -3,18 +3,19 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os"
+	"math"
 	"strings"
-	"time"
-
-	"github.com/lynicis/trbooksearch/internal/config"
-	"github.com/lynicis/trbooksearch/internal/engine"
-	"github.com/lynicis/trbooksearch/internal/scraper"
-	"github.com/lynicis/trbooksearch/internal/scraper/sites"
-	"github.com/lynicis/trbooksearch/internal/tui"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/spf13/cobra"
+
+	"github.com/lynicis/trbooksearch/internal/cache"
+	"github.com/lynicis/trbooksearch/internal/config"
+	"github.com/lynicis/trbooksearch/internal/engine"
+	"github.com/lynicis/trbooksearch/internal/offer"
+	"github.com/lynicis/trbooksearch/internal/scraper"
+	"github.com/lynicis/trbooksearch/internal/scraper/sites"
+	"github.com/lynicis/trbooksearch/internal/tui"
 )
 
 var (
@@ -66,10 +67,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return fmt.Errorf("yapılandırma hatası: %w", err)
 		}
-		if cfg.Firecrawl.APIKey == "" {
-			return fmt.Errorf("firecrawl API anahtarı bulunamadı.\n\nAPI anahtarını ayarlamak için:\n  trbooksearch set-api-key <anahtar>")
 		}
-		firecrawlClient = scraper.NewFirecrawlClient(cfg.Firecrawl.APIKey, cfg.Firecrawl.APIURL)
 	}
 
 	// Build scraper list
@@ -104,6 +102,8 @@ func runSearch(cmd *cobra.Command, args []string) error {
 		}
 		filtered = append(filtered, s)
 	}
+	return store
+}
 
 	if len(filtered) == 0 {
 		return fmt.Errorf("hiçbir site seçilmedi, filtreleri kontrol edin")

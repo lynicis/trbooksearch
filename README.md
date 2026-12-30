@@ -1,406 +1,116 @@
-<div align="center">
-
 # trbooksearch
 
-*Find the best book prices across Turkish online stores — all from your terminal.*
+Search Turkish book listings from the terminal. The interface is in Turkish. A listing is not a delivered price: the app shows a payable total only when it can account for shipping and mandatory fees.
 
-[![Go Version](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go&logoColor=white)](https://go.dev/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://github.com/lynicis/trbooksearch/actions/workflows/ci.yml/badge.svg)](https://github.com/lynicis/trbooksearch/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lynicis/trbooksearch?include_prereleases)](https://github.com/lynicis/trbooksearch/releases)
+## Install and search
 
-<br />
+Build this branch with Go 1.27 or later:
 
-[Features](#features) •
-[Installation](#installation) •
-[Usage](#usage) •
-[Supported Sites](#supported-sites) •
-[Configuration](#configuration) •
-
-</div>
-
----
-
-## The Problem
-
-You want to buy a book in Turkey. You check **Kitapyurdu**. Then **Amazon**. Then **Trendyol**. Then **Hepsiburada**. Then maybe **nadirkitap** for used copies. By the time you've compared all the prices (including cargo fees!), you've lost 30 minutes of your life.
-
-## The Solution
-
-```bash
-trbooksearch search "Suç ve Ceza"
-```
-
-**trbooksearch** searches all major Turkish bookstores simultaneously and presents the results in a beautiful, interactive terminal interface — sorted by total price, including shipping costs.
-
-<div align="center">
-
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                         Top 3 En Ucuz / Top 3 Cheapest                      │
-├─────────────────────────────────────────────────────────────────────────────┤
-│  1. nadirkitap.com    Suc ve Ceza - Dostoyevski       45.00 TL  (Ikinci El) │
-│  2. kitapyurdu.com    Suc ve Ceza - F. Dostoyevski    89.00 TL  (Yeni)      │
-│  3. trendyol.com      Suc ve Ceza                     92.50 TL  (Yeni)      │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
-
-</div>
-
----
-
-## Features
-
-- **Multi-Site Search** — Query 8+ Turkish bookstores in parallel
-- **Price Comparison** — See book price + cargo fee + **total price** at a glance
-- **Used & New Books** — Separate sections for "Ikinci El" and "Yeni" kitaplar
-- **Interactive TUI** — Filter, sort, and scroll through results with keyboard shortcuts
-- **ISBN Search** — Search by ISBN for exact matches
-- **Clickable Links** — Open book pages directly from your terminal (OSC 8 supported)
-- **Loyalty Pricing** — See Amazon Prime, Hepsiburada Premium, and Trendyol Elite discounts
-- **Stealth Mode** — Anti-bot detection measures built-in
-- **Cloud Scraping** — Optional Firecrawl API support for additional sites
-
----
-
-## Installation
-
-### From Source
-
-```bash
-# Clone the repository
-git clone https://github.com/lynicis/trbooksearch.git
-cd trbooksearch
-
-# Build
+```sh
 go build -o trbooksearch .
-
-# Move to PATH (optional)
-sudo mv trbooksearch /usr/local/bin/
+./trbooksearch doctor
+./trbooksearch search "Dune"
+./trbooksearch search --isbn 9786053754794
+./trbooksearch search --author "Frank Herbert" --publisher "İthaki" --limit 5 "Dune"
 ```
 
-### Using Go Install
+[Published releases](https://github.com/lynicis/trbooksearch/releases) may predate this search model. The release targets are Linux, macOS and Windows, on amd64 and arm64.
 
-```bash
-go install github.com/lynicis/trbooksearch@latest
+HTTP searches need neither a browser nor a paid account. An ambiguous page may require [Blood Browser](https://bloodbrowser.context.dev/docs/install). Install `blood-browser` on `PATH` to enable local rendering. If it is missing, the app asks you to download it and continues where possible. It does not download software, use your browser profile or start a different browser.
+
+## Check coverage first
+
+`doctor` lists the support assessment, its date and the latest check separately. It can contact enabled sources. Use `doctor --sites bkmkitap.com` to narrow the probe. A successful connection alone does not verify a book offer.
+
+- **BKM Kitap:** partial coverage for reader-initiated public search. The search page can establish an ISBN and selling price, not necessarily shipping, fees or every page of results. This is not a commercial data feed.
+- **Other bookstores, marketplaces and second-hand sites:** assessed, not enabled for live search. The [21-source study](docs/plans/2026-12-30-source-feasibility.md) records the evidence and blockers. Offline parser tests are not live access. No marketplace or second-hand comparison is currently verified.
+
+`--sites` selects comma-separated domains, `--exclude` takes precedence. Neither overrides a restriction. Supported and partial sources run by default; experimental sources require explicit selection. Restricted, unavailable and inactive sources are never queried. An inaccessible page is not an empty result.
+
+## Compare offers
+
+```sh
+./trbooksearch search --sites bkmkitap.com --refresh "Dune"
+./trbooksearch search --flat --min-relevance 0.5 "Dune"
+./trbooksearch search --format set "Dune"
+./trbooksearch search --collectible signed "Dune"
 ```
 
-### Via Homebrew (macOS / Linux)
-
-```bash
-brew install lynicis/tap/trbooksearch
-```
-
-### Via Scoop (Windows)
-
-```bash
-scoop bucket add lynicis https://github.com/lynicis/scoop-bucket
-scoop install trbooksearch
-```
-
-### Via APT (Debian / Ubuntu)
-
-Download the `.deb` package from the [Releases](https://github.com/lynicis/trbooksearch/releases) page:
-
-```bash
-sudo dpkg -i trbooksearch_*.deb
-```
-
-### Via AUR (Arch Linux)
-
-```bash
-git clone https://aur.archlinux.org/trbooksearch-bin.git
-cd trbooksearch-bin
-makepkg -si
-```
-
-### Pre-built Binaries
-
-Download the latest release for your platform from the [Releases](https://github.com/lynicis/trbooksearch/releases) page.
-
-| Platform | Architecture | Format |
-|----------|--------------|--------|
-| Linux    | amd64        | `.tar.gz`, `.deb`, `.rpm` |
-| Linux    | arm64        | `.tar.gz`, `.deb`, `.rpm` |
-| macOS    | amd64        | `.tar.gz` |
-| macOS    | arm64 (M1+)  | `.tar.gz` |
-| Windows  | amd64        | `.zip` |
-
-### Prerequisites
-
-- **Chrome/Chromium** must be installed for headless browser scraping
-- Alternatively, use `--firecrawl` flag with API configuration (no browser needed)
-
----
-
-## Usage
-
-### Basic Search
-
-```bash
-# Search by book title
-trbooksearch search "1984"
-
-# Search by ISBN
-trbooksearch search --isbn 9789750726439
-```
-
-### Advanced Options
-
-```bash
-# Limit results per site (default: 10)
-trbooksearch search --limit 5 "Simyaci"
-
-# Search only specific sites
-trbooksearch search --sites "kitapyurdu.com,nadirkitap.com" "Dune"
-
-# Exclude specific sites
-trbooksearch search --exclude "amazon.com.tr" "Harry Potter"
-
-# Flat view (no grouping by Used/New)
-trbooksearch search --flat "Sapiens"
-
-# Use Firecrawl API (enables additional sites)
-trbooksearch search --firecrawl "Otostopcularin Galaksi Rehberi"
-```
-
-### Keyboard Shortcuts
+- `--isbn` validates ISBN-10 or ISBN-13 before searching. A store stock code is not proof of an edition. Title, author and publisher can support a probable match, but not an exact one.
+- The default is a single physical book. Use `--format physical` for confirmed physical copies only, or `set`, `ebook` or `audio`. `--collectible` accepts `any` (default), `ordinary`, `signed`, `first-print` or `collectible`.
+- `--limit` caps observations per site (default 10), not the cheapest ten offers across the store. A site has 20 seconds including queueing and retries. Results appear as sites finish.
+- Each seller, variant and used copy stays distinct. Only comparable, verified offers can lead their group. Supplier orders are separate from immediate stock. Unknown charges are not zero. The top three reflect the current filters, and remain provisional while the search is running. `--flat` only hides group headings.
 
 | Key | Action |
-|-----|--------|
-| `↑` `↓` | Scroll through results |
-| `/` | Filter results |
-| `1`-`7` | Filter by specific column |
-| `s` | Cycle sort column |
-| `S` | Toggle sort direction |
-| `Enter` | Open book URL (if terminal supports OSC 8) |
-| `q` | Quit |
+| --- | --- |
+| Up / Down | Select an offer |
+| `/` or `1`–`8` | Filter all text or a column |
+| `s` / `S` | Change sort column / reverse direction |
+| Enter | Open the selected listing, or confirm a filter |
+| Esc | Leave filtering |
+| `q` / Ctrl-C | Quit and cancel outstanding work |
 
----
+## Optional settings
 
-## Guide
-
-### First Run
-
-```bash
-# Search for a book by title
-trbooksearch search "Suç ve Ceza"
-```
-
-If you have Chrome/Chromium installed, the search starts immediately — results appear in real time as each store responds.
-
-### Understanding Results
-
-Results are grouped into two sections:
-
-| Section | Meaning |
-|---------|---------|
-| **Ikinci El** | Used / second-hand books |
-| **Yeni** | New books from retailers |
-
-Within each section, entries are sorted by **total price** (book price + cargo fee) ascending. Each row shows the seller, book title, price, and condition.
-
-### Keyboard Navigation
-
-| Key | Action |
-|-----|--------|
-| `↑` `↓` | Scroll |
-| `/` | Filter results by text |
-| `1`–`7` | Jump to a column |
-| `s` | Change sort column |
-| `S` | Reverse sort direction |
-| `Enter` | Open the book page in your browser |
-| `q` | Quit |
-
-### Firecrawl (Cloud Scraping)
-
-Some sites require a Firecrawl API key. Set it up once:
-
-```bash
-trbooksearch set-api-key fc-your-api-key-here
-```
-
-Then search with the `--firecrawl` flag:
-
-```bash
-trbooksearch search --firecrawl "Otostopçunun Galaksi Rehberi"
-```
-
-### Tips
-
-- **By ISBN** for exact matches: `trbooksearch search --isbn 9789750726439`
-- **Narrow by store**: `trbooksearch search --sites "kitapyurdu.com,nadirkitap.com" "Dune"`
-- **Quick comparision**: Use `--limit 3` to see only the cheapest options per site
-- **Flat view**: `--flat` disables the Used/New grouping
-
----
-
-## Supported Sites
-
-### New Books (Yeni Kitaplar)
-
-| Site | Method | Notes |
-|------|--------|-------|
-| [kitapyurdu.com](https://www.kitapyurdu.com) | Browser / Firecrawl | Turkey's largest online bookstore |
-| [amazon.com.tr](https://www.amazon.com.tr) | Browser / Firecrawl | Shows Prime pricing |
-| [trendyol.com](https://www.trendyol.com) | Browser / Firecrawl | Shows Elite pricing |
-| [hepsiburada.com](https://www.hepsiburada.com) | Browser / Firecrawl | Shows Premium pricing |
-| [pandora.com.tr](https://pandora.com.tr) | Firecrawl only | Book store |
-| [dr.com.tr](https://dr.com.tr) | Firecrawl only | Book store |
-| [idefix.com](https://idefix.com) | Browser / Firecrawl | Book store |
-| [bkmkitap.com](https://bkmkitap.com) | Browser / Firecrawl | Book store |
-
-### Used Books (Ikinci El Kitaplar)
-
-| Site | Method | Notes |
-|------|--------|-------|
-| [nadirkitap.com](https://www.nadirkitap.com) | Browser / Firecrawl | Turkey's largest used book marketplace |
-| [letgo.com](https://www.letgo.com) | Firecrawl only | Second-hand marketplace |
-| [dolap.com](https://www.dolap.com) | Firecrawl only | Second-hand marketplace |
-| [gardrops.com](https://www.gardrops.com) | Firecrawl only | Second-hand marketplace |
-
----
-
-## Configuration
-
-### Config File Location
-
-```
-~/.config/trbooksearch/config.yaml
-```
-
-### Firecrawl API Setup
-
-To use the `--firecrawl` flag and access additional sites, you need a [Firecrawl](https://firecrawl.dev) API key.
-
-**Quick Setup:**
-
-```bash
-trbooksearch set-api-key fc-your-api-key-here
-```
-
-Or interactively:
-
-```bash
-trbooksearch set-api-key
-# Prompts: Firecrawl API anahtarı: _
-```
-
-**Manual Setup:**
-
-You can also create the config file manually:
+Use `trbooksearch/config.yaml` under your user configuration directory: `$XDG_CONFIG_HOME` (normally `~/.config`) on Linux, `~/Library/Application Support` on macOS, or `%AppData%` on Windows. No file is required for direct search.
 
 ```yaml
-# ~/.config/trbooksearch/config.yaml (Linux)
-# ~/Library/Application Support/trbooksearch/config.yaml (macOS)
-
-firecrawl:
-  api_key: "fc-your-api-key-here"
-  api_url: "https://api.firecrawl.dev"  # optional, this is the default
+proxy:
+  enabled: true
+  url_env: TRBOOKSEARCH_PROXY_URL
+sites:
+  bkmkitap.com:
+    proxy: optional
+    url_env: BKM_PROXY_URL
+loyalty:
+  amazon_prime: false
+  hepsiburada_premium: false
+  trendyol_elite: false
+delivery:
+  city: İstanbul
+  district: Kadıköy
 ```
 
----
+Keep the actual HTTP, HTTPS or SOCKS5 proxy URL and credentials in the named environment variable, not in YAML. A site inherits global settings unless overridden. `disabled` uses no proxy. `optional` tries direct access first, then the configured proxy for transient failures. `required` uses only the proxy, never direct access or Firecrawl. A denial, challenge, invalid certificate or rate limit is not permission to try another route.
 
-## How It Works
+Proxy-backed browser jobs require a separate authenticated service whose network policy permits outbound traffic only through the designated enforcing proxy. Without verified isolation this route is unavailable. Do not enable private-network access on the ordinary local renderer.
 
-```
-                    ┌─────────────────┐
-                    │  trbooksearch   │
-                    │     search      │
-                    └────────┬────────┘
-                             │
-              ┌──────────────┼──────────────┐
-              │              │              │
-              ▼              ▼              ▼
-       ┌──────────┐   ┌──────────┐   ┌──────────┐
-       │ kitapyurdu│   │  amazon  │   │ nadirkitap│  ...
-       └─────┬────┘   └─────┬────┘   └─────┬────┘
-             │              │              │
-             └──────────────┼──────────────┘
-                            │
-                            ▼
-                 ┌─────────────────────┐
-                 │   Price Aggregation │
-                 │   + Cargo Fees      │
-                 └──────────┬──────────┘
-                            │
-                            ▼
-                 ┌─────────────────────┐
-                 │   Interactive TUI   │
-                 │   (Bubble Tea)      │
-                 └─────────────────────┘
+`trbooksearch set-api-key` saves a Firecrawl key interactively. `--firecrawl` permits a potentially billable last resort only on individually authorized sources, after eligible local and proxy attempts. It does not add sites. No current source is cleared for cloud access. Neither isolated proxy rendering nor paid rendering has been verified end to end against a controlled deployment.
+
+Memberships do not imply free delivery. The app applies only verified, applicable benefits not already included in the price. Destination settings separate cached quotes; they do not provide a quote. Do not enter a street address.
+
+### Qualifying an isolated Blood service
+
+<details>
+<summary>Operator setup for proxy-backed rendering (not needed for direct search)</summary>
+
+Use a disposable, separately administered service with no user mounts, no direct DNS and default-deny egress. Permit only the selected proxy. It must block private addresses, non-approved destinations, redirects and subresources outside policy. Restrict the control plane to a private HTTPS gateway forwarding authenticated `GET /ready` and `POST /v1/html`. Do not log headers or request bodies. Destroy job state on completion or cancellation. Blood 0.1.8 requires its private-network option for per-job proxies; use that option **only inside this isolated environment**, never on the normal service.
+
+Configure `TRBOOKSEARCH_BLOOD_ISOLATED_URL` (HTTPS origin), `TRBOOKSEARCH_BLOOD_ISOLATED_TOKEN` (the isolated service's independent `BLOOD_BROWSER_TOKEN`, at least 24 visible ASCII characters), and `TRBOOKSEARCH_BLOOD_ISOLATED_PROOF` (a new file path in a private directory). Use `TRBOOKSEARCH_BLOOD_ISOLATED_CA_FILE` for a private PEM trust bundle if needed.
+
+For controlled qualification only, set `TRBOOKSEARCH_BLOOD_INTEGRATION=1`, `TRBOOKSEARCH_BLOOD_TEST_PROXY_URL` to the intended proxy, `TRBOOKSEARCH_BLOOD_TEST_FIXTURE_URL` to your HTTPS test page on port 443, and `TRBOOKSEARCH_BLOOD_TEST_OBSERVER_URL` and `TRBOOKSEARCH_BLOOD_TEST_OBSERVER_TOKEN` for an independent HTTPS observer. The fixture must use JavaScript to create `<p id="blood-proof">rendered-<nonce></p>` from the supplied `nonce` query parameter and try a prohibited subresource. Instrument an unproxied canary attempt from the same egress boundary.
+
+After cleanup, the observer's `GET /v1/observation?nonce=<nonce>` must report JSON `version: 1`, the matching `nonce`, positive `proxied_https_requests`, `direct_attempts_blocked`, `prohibited_attempts_blocked`, and explicit zeros for `direct_https_requests`, `prohibited_https_requests` and `active_jobs`. Use actual proxy, origin and network observations, not the renderer's own report.
+
+```sh
+go test -tags=integration ./internal/scraper -run '^TestBloodEndToEnd$' -count=1 -v
 ```
 
-1. **Parallel Dispatch** — All scrapers launch concurrently with staggered timing
-2. **Stealth Scraping** — Random user agents and anti-detection measures
-3. **Price Normalization** — Extracts book price, cargo fee, and calculates total
-4. **Real-time Updates** — TUI shows progress as each site completes
-5. **Smart Sorting** — Results grouped by condition, sorted by total price
+Only a passing qualification creates the seven-day receipt bound to the service, TLS key, token and exact proxy. Invalidate it whenever isolation policy or deployment changes. It is not continuous attestation.
 
----
+</details>
 
-## Tech Stack
+## Local data and tests
 
-| Component | Technology |
-|-----------|------------|
-| Language | [Go](https://go.dev/) 1.26+ |
-| CLI Framework | [Cobra](https://github.com/spf13/cobra) |
-| TUI Framework | [Bubble Tea](https://github.com/charmbracelet/bubbletea) |
-| Styling | [Lip Gloss](https://github.com/charmbracelet/lipgloss) |
-| Web Scraping | [Rod](https://github.com/go-rod/rod) (headless Chrome) |
-| HTML Parsing | [goquery](https://github.com/PuerkitoBio/goquery) |
-| Cloud Scraping | [Firecrawl](https://firecrawl.dev) API |
+SQLite lives under `trbooksearch` in the OS user cache directory. Verified edition metadata lasts 30 days, new offers 15 minutes, used or uncertain copies 5 minutes, and confirmed empty results 2 minutes. `--refresh` requests a live check. If a refresh fails, expired observations may appear with their original timestamp, never as winning prices. A source restriction also blocks cached listings.
 
----
+Default tests are offline. Live verification requires the integration build tag, explicit domain selection and permission to make the requests. It does not use saved proxy or paid-provider settings.
 
-## Terminal Compatibility
-
-For the best experience with clickable links, use a terminal that supports OSC 8 hyperlinks:
-
-| Terminal | OSC 8 Support |
-|----------|---------------|
-| iTerm2 | Yes |
-| Ghostty | Yes |
-| Windows Terminal | Yes |
-| GNOME Terminal | Yes |
-| Alacritty | Yes |
-| Kitty | Yes |
-| macOS Terminal.app | No |
-
----
-
-## Roadmap
-
-- [ ] Price history tracking
-- [ ] Notification alerts for price drops
-- [ ] Book cover image preview in TUI
-
----
+```sh
+go test -race ./...
+TRBOOKSEARCH_LIVE_SITES=bkmkitap.com go test -tags=integration ./internal/engine -run '^TestLiveSources$' -count=1 -v
+```
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-```
-MIT License
-
-Copyright (c) 2026 Emre Sirmali
-```
-
----
-
-## Acknowledgments
-
-- [Bubble Tea](https://github.com/charmbracelet/bubbletea) for the beautiful TUI framework
-- [Rod](https://github.com/go-rod/rod) for reliable browser automation
-- [Firecrawl](https://firecrawl.dev) for cloud scraping capabilities
-
----
-
-<div align="center">
-
-**Made with :coffee: in Turkiye**
-
-*If this project saved you time, consider giving it a star!*
-
-</div>
+[MIT](LICENSE)
