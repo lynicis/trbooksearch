@@ -2,12 +2,12 @@ package engine
 
 import (
 	"context"
-	"fmt"
-	"sort"
+	"errors"
 	"sync"
 	"time"
 
-	"github.com/lynicis/trbooksearch/internal/relevance"
+	"github.com/lynicis/trbooksearch/internal/cache"
+	"github.com/lynicis/trbooksearch/internal/offer"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
@@ -17,19 +17,6 @@ type SearchError struct {
 	Err  error
 }
 
-func (e SearchError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Site, e.Err.Error())
-}
-
-// SiteStatus tracks the progress of individual scrapers.
-type SiteStatus struct {
-	Site   string
-	Status string // "searching", "done", "error"
-	Count  int    // number of results found
-	Err    error
-}
-
-// Engine dispatches searches to multiple scrapers in parallel.
 type Engine struct {
 	scrapers  []scraper.Scraper
 	firecrawl *scraper.FirecrawlClient
@@ -140,20 +127,14 @@ func (e *Engine) Search(ctx context.Context, opts SearchOptions, statusCh chan<-
 			}
 		}(s)
 	}
+	return ev
+}
 
 	wg.Wait()
 
 	if statusCh != nil {
 		close(statusCh)
 	}
-
-	results = ScoreAndFilterResults(results, opts)
-
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].TotalPrice < results[j].TotalPrice
-	})
-
-	return SearchResult{Results: results, Errors: errors}
 }
 
 // GroupByCategory splits results into used and new book groups.
