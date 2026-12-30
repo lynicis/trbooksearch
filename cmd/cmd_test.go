@@ -81,6 +81,49 @@ func TestSearchCmd_Flags(t *testing.T) {
 	}
 }
 
+func TestSelectionAndValidation(t *testing.T) {
+	selected, err := selectSources(" BKMKitap.com, amazon.com.tr,bkmkitap.com", "amazon.com.tr")
+	if err != nil || len(selected) != 1 || selected[0].Domain != "bkmkitap.com" {
+		t.Fatalf("site precedence: %+v %v", selected, err)
+	}
+	if _, err := selectSources("missing.invalid", ""); err == nil {
+		t.Error("unknown site accepted")
+	}
+	if _, err := selectSources("amazon.com.tr", "amazon.com.tr"); err == nil {
+		t.Error("empty selection accepted")
+	}
+	original := flagISBN
+	t.Cleanup(func() { flagISBN = original })
+	flagISBN = true
+	if err := runSearch(searchCmd, []string{"9786053754795"}); err == nil || !strings.Contains(err.Error(), "ISBN") {
+		t.Fatalf("unexpected validation: %v", err)
+	}
+	q, err := searchQuery([]string{"0-8044-2957-X"})
+	if err != nil || q.ISBN != "9780804429573" {
+		t.Fatalf("ISBN-10: %+v %v", q, err)
+	}
+}
+
+func TestCacheWarning(t *testing.T) {
+	file := t.TempDir() + "/not-a-directory"
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", file)
+	t.Setenv("XDG_CACHE_HOME", file)
+	t.Setenv("LocalAppData", file)
+	var stderr bytes.Buffer
+	c := &cobra.Command{}
+	c.SetErr(&stderr)
+	if store := openCache(c); store != nil {
+		_ = store.Close()
+		t.Fatal("opened invalid cache path")
+	}
+	if strings.Count(stderr.String(), "Önbellek") != 1 {
+		t.Fatalf("cache warning: %q", stderr.String())
+	}
+}
+
 func TestSearchCmd_RequiresArgs(t *testing.T) {
 	buf := new(bytes.Buffer)
 	rootCmd.SetOut(buf)
