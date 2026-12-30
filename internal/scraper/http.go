@@ -248,6 +248,8 @@ func (r *Router) dialStore(
 	return conn, err
 }
 
+var errProxyAuth = errors.New("proxy kimlik doğrulaması reddedildi")
+
 func (r *Router) dialStoreProxy(ctx context.Context, u *url.URL, target string) (net.Conn, error) {
 	if u.Scheme == "socks5" {
 		dialer, err := proxy.FromURL(u, storeProxyDial(r.dial))
@@ -260,7 +262,7 @@ func (r *Router) dialStoreProxy(ctx context.Context, u *url.URL, target string) 
 			msg := err.Error()
 			switch {
 			case strings.Contains(msg, "authentication failed"), strings.Contains(msg, "no acceptable authentication methods"):
-				return nil, &FetchError{Outcome: MissingConfig}
+				return nil, &FetchError{Outcome: MissingConfig, Err: errProxyAuth}
 			case strings.Contains(msg, "connection not allowed by ruleset"):
 				return nil, &FetchError{Outcome: Denied}
 			case strings.Contains(msg, "unreachable"), strings.Contains(msg, "connection refused"):
@@ -343,6 +345,9 @@ func (r *Router) negotiateStoreTunnel(ctx context.Context, conn net.Conn, u *url
 		return nil, err
 	}
 	if err := storeAccessError(resp); err != nil {
+		if resp.StatusCode == http.StatusProxyAuthRequired && classifyStoreError(err).Outcome == MissingConfig {
+			return nil, &FetchError{Outcome: MissingConfig, Err: errProxyAuth}
+		}
 		return nil, err
 	}
 	if err := storeStatusError(resp.StatusCode); err != nil {

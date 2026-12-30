@@ -121,6 +121,34 @@ func TestBloodLifecycle(t *testing.T) {
 	})
 }
 
+func TestBloodReadyProbe(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"ready", `{"ready":true}`, http.StatusOK},
+		{"still starting", `{"ready":false}`, http.StatusServiceUnavailable},
+		{"missing flag", `{}`, http.StatusUnprocessableEntity},
+		{"malformed response", `{"ready":`, http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("Authorization") != "Bearer ready-fixture-token" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			control := bloodControl{client: server.Client(), base: server.URL, token: "ready-fixture-token"}
+			status, err := control.readyProbe(t.Context(), control.token)
+			if err != nil || status != tc.want {
+				t.Fatalf("readiness = %d, %v; want %d", status, err, tc.want)
+			}
+		})
+	}
+}
+
 func installBloodTestProcess(t *testing.T, mode string) string {
 	t.Helper()
 	executable, err := os.Executable()
@@ -279,6 +307,10 @@ func TestIsolatedRender(t *testing.T) {
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		case strings.HasSuffix(job.URL, "?offsite=1"):
 			bloodTestHTML(w, "https://prohibited.example/search", "<p>wrong destination</p>", http.StatusOK)
+		case strings.HasSuffix(job.URL, "?challenge-ok=1"):
+			bloodTestHTML(w, job.URL, "<title>Just a moment...</title>", http.StatusOK)
+		case strings.HasSuffix(job.URL, "?challenge-unavailable=1"):
+			bloodTestHTML(w, job.URL, "<title>Just a moment...</title>", http.StatusServiceUnavailable)
 		case strings.HasSuffix(job.URL, "?error=1"):
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = fmt.Fprint(w, `{"error":{"code":"tls_failed","message":"proxy-secret"}}`)
@@ -348,6 +380,8 @@ func TestIsolatedRender(t *testing.T) {
 	}{
 		{name: "redirect", want: Unverifiable},
 		{name: "offsite", want: Denied},
+		{name: "challenge-ok", want: Denied},
+		{name: "challenge-unavailable", want: Denied},
 		{name: "error", want: Denied},
 	} {
 		t.Run(outcome.name, func(t *testing.T) {

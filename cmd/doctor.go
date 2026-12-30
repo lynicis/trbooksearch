@@ -3,12 +3,12 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -71,16 +71,28 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		defer func() { _ = store.Close() }()
 	}
 	var fetch scraper.FetchFunc
+	var proxyMu sync.Mutex
+	proxyChecks := make(map[string]string)
 	if len(probes) > 0 {
 		router := scraper.NewRouter(cfg, doctorFirecrawl)
 		defer func() { _ = router.Close() }()
+		router.ProxyResult = func(site, method string, outcome scraper.Outcome, authRejected bool) {
+			line := proxyProbeLine(method, outcome, authRejected)
+			proxyMu.Lock()
+			proxyChecks[site] = line
+			proxyMu.Unlock()
+		}
 		fetch = router.Fetch
 	}
-	events := runProbes(cmd.Context(), probes, fetch, store, buyerFor(cfg))
-	saved := savedChecks(cmd.Context(), store, sources)
+	ctx := cmd.Context()
+	events := runProbes(ctx, probes, fetch, store, buyerFor(cfg))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	saved := savedChecks(ctx, store, sources)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n",
 		doctorSources(sources, events, saved, explicit),
-		doctorAccess(cfg, sources, doctorFirecrawl, explicit, bloodStatus()))
+		doctorAccess(cfg, sources, proxyChecks, doctorFirecrawl, explicit, bloodStatus()))
 	return nil
 }
 
@@ -234,33 +246,51 @@ func formatDuration(d time.Duration) string {
 	return strings.Replace(seconds, ".", ",", 1) + " sn"
 }
 
-func doctorAccess(cfg config.Config, sources []scraper.Source, cloudConsent, explicit bool, browser string) string {
+func doctorAccess(cfg config.Config, sources []scraper.Source, proxyChecks map[string]string, cloudConsent, explicit bool, browser string) string {
+	const notTested = "Canlı proxy: denenmedi."
 	lines := []string{"Erişim:", "  " + browserLine(browser)}
 	if cfg.Proxy.Enabled {
-		lines = append(lines, "  Genel proxy: isteğe bağlı — "+proxyEnvStatus(cfg.Proxy.URLEnv))
+		defaults := config.Config{Proxy: cfg.Proxy}
+		route, err := defaults.Route("")
+		if err != nil {
+			lines = append(lines, "  Genel proxy: geçersiz yapılandırma — "+err.Error())
+		} else {
+			lines = append(lines, "  Genel proxy: isteğe bağlı — "+proxyEnvStatus(route.URLEnv))
+		}
 	} else {
 		lines = append(lines, "  Genel proxy: kapalı.")
 	}
+	inheritedTested := false
 	for _, s := range sources {
-		override, ok := cfg.Sites[s.Domain]
-		if !ok || override.Proxy == "" && override.URLEnv == "" {
+		check := proxyChecks[s.Domain]
+		override := cfg.Sites[s.Domain]
+		if override.Proxy == "" && override.URLEnv == "" {
+			if check != "" {
+				inheritedTested = true
+				lines = append(lines, "  "+s.Domain+": "+check)
+			}
 			continue
 		}
 		route, err := cfg.Route(s.Domain)
 		if err != nil {
-			lines = append(lines, "  "+s.Domain+": geçersiz proxy yapılandırması — "+err.Error())
+			lines = append(lines, "  "+s.Domain+": geçersiz proxy yapılandırması — "+err.Error()+" · "+notTested)
 			continue
+		}
+		if check == "" {
+			check = notTested
 		}
 		switch route.Mode {
 		case "disabled":
 			lines = append(lines, "  "+s.Domain+": proxy kapalı.")
 		case "required":
-			lines = append(lines, "  "+s.Domain+": zorunlu proxy — "+proxyEnvStatus(route.URLEnv))
+			lines = append(lines, "  "+s.Domain+": zorunlu proxy — "+proxyEnvStatus(route.URLEnv)+" · "+check)
 		default:
-			lines = append(lines, "  "+s.Domain+": isteğe bağlı proxy — "+proxyEnvStatus(route.URLEnv))
+			lines = append(lines, "  "+s.Domain+": isteğe bağlı proxy — "+proxyEnvStatus(route.URLEnv)+" · "+check)
 		}
 	}
-	lines = append(lines, "  Canlı proxy doğrulaması yalnızca izinli kaynak isteklerinde yapılır.")
+	if cfg.Proxy.Enabled && !inheritedTested {
+		lines = append(lines, "  Genel proxy — "+notTested)
+	}
 
 	cloud := 0
 	for _, s := range sources {
@@ -282,30 +312,35 @@ func doctorAccess(cfg config.Config, sources []scraper.Source, cloudConsent, exp
 	return strings.Join(append(lines, "  "+cloudLine), "\n")
 }
 
-// proxyEnvStatus validates the configured address offline and never prints it:
-// there is no approved general-network destination for a live credential check.
+func proxyProbeLine(method string, outcome scraper.Outcome, authRejected bool) string {
+	status := "erişim başarılı"
+	switch {
+	case authRejected:
+		status = "kimlik doğrulaması reddedildi"
+	case outcome != "":
+		status = tui.OutcomeName(outcome)
+	}
+	return "Canlı proxy: " + status + " · " + method
+}
+
+// proxyEnvStatus uses the router's URL validation without displaying the address.
 func proxyEnvStatus(name string) string {
 	if name == "" {
 		return "adres değişkeni belirtilmemiş"
 	}
-	raw := strings.TrimSpace(os.Getenv(name))
+	raw := os.Getenv(name)
 	if raw == "" {
 		return name + " tanımlı değil"
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.Path != "" && u.Path != "/" {
-		return name + ": geçersiz proxy adresi"
-	}
-	switch u.Scheme {
-	case "http", "https", "socks5":
-	default:
+	scheme, credentials := scraper.ProxyURLStatus(raw)
+	if scheme == "" {
 		return name + ": geçersiz proxy adresi"
 	}
 	credential := "kimlik bilgisi yok"
-	if u.User != nil {
+	if credentials {
 		credential = "kimlik bilgisi tanımlı"
 	}
-	return name + ": " + (&url.URL{Scheme: u.Scheme, Host: u.Host}).String() + " (" + credential + ")"
+	return name + ": " + scheme + " (" + credential + ")"
 }
 
 func bloodStatus() string {

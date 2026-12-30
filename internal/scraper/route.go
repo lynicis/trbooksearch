@@ -19,6 +19,10 @@ type Router struct {
 	Render FetchFunc
 	Cloud  FetchFunc
 
+	// ProxyResult reports the outcome of a normal proxy attempt (empty on success).
+	// It may run concurrently and never receives endpoints or credentials.
+	ProxyResult func(site, method string, outcome Outcome, authRejected bool)
+
 	cfg        config.Config
 	cloudOK    bool
 	browser    Browser
@@ -100,6 +104,20 @@ func (r *Router) Fetch(ctx context.Context, req Request) (Page, error) {
 	var browserMissing bool
 	for attempt := range maxAttempts {
 		page, err = r.attempt(ctx, req, target, route, proxyURL, attempt)
+		if route == proxyRoute && r.ProxyResult != nil && page.Method != "" {
+			var outcome Outcome
+			if err != nil {
+				outcome = classifyStoreError(err).Outcome
+			}
+			method := "http-proxy"
+			if req.Render {
+				method = "blood-proxy"
+			}
+			// An unavailable or unproven renderer has not exercised the proxy.
+			if !req.Render || outcome != MissingConfig && !errors.Is(err, errIsolatedBloodUnproven) {
+				r.ProxyResult(req.Source.Domain, method, outcome, errors.Is(err, errProxyAuth))
+			}
+		}
 		browserMissing = browserMissing || page.BrowserMissing || errors.Is(err, ErrBrowserMissing)
 		page.BrowserMissing = browserMissing
 		if err == nil {
@@ -237,6 +255,16 @@ func validStorePort(u *url.URL) bool {
 	default:
 		return false
 	}
+}
+
+// ProxyURLStatus describes a proxy address without exposing its endpoint or credentials.
+// An empty scheme means the address is invalid.
+func ProxyURLStatus(raw string) (scheme string, credentials bool) {
+	u, err := parseStoreProxy(raw)
+	if err != nil {
+		return "", false
+	}
+	return u.Scheme, u.User != nil
 }
 
 func parseStoreProxy(raw string) (*url.URL, error) {

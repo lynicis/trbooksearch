@@ -240,7 +240,7 @@ func startBlood(ctx context.Context) (*bloodControl, *bloodChild, error) {
 	if err := control.waitReady(ctx, exited); err != nil {
 		control.client.CloseIdleConnections()
 		if stopErr := child.close(); stopErr != nil {
-			return nil, nil, bloodFailure(Failed, false, stopErr)
+			return nil, nil, bloodFailure(classifyStoreError(err).Outcome, false, errors.Join(err, stopErr))
 		}
 		return nil, nil, err
 	}
@@ -313,9 +313,12 @@ func (c *bloodControl) readyProbe(ctx context.Context, token string) (int, error
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusOK {
-		var body struct{ Ready bool }
-		if !decodeBloodJSON(resp.Body, &body, 4096) || !body.Ready {
+		var body struct{ Ready *bool }
+		if !decodeBloodJSON(resp.Body, &body, 4096) || body.Ready == nil {
 			return http.StatusUnprocessableEntity, nil
+		}
+		if !*body.Ready {
+			return http.StatusServiceUnavailable, nil
 		}
 	}
 	return resp.StatusCode, nil
@@ -366,6 +369,9 @@ func (c *bloodControl) render(ctx context.Context, target Request, method string
 		return Page{}, bloodFailure(Unverifiable, false, nil)
 	}
 	if _, err := parseStoreURL(result.URL, target.Source); err != nil {
+		return Page{}, bloodFailure(Denied, false, nil)
+	}
+	if storeChallenge.MatchString(result.Content) {
 		return Page{}, bloodFailure(Denied, false, nil)
 	}
 	if result.Status < 200 || result.Status >= 300 {

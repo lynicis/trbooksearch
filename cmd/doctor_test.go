@@ -1,14 +1,22 @@
 package cmd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/spf13/cobra"
 
 	"github.com/lynicis/trbooksearch/internal/cache"
 	"github.com/lynicis/trbooksearch/internal/config"
@@ -122,7 +130,7 @@ func TestDoctor(t *testing.T) {
 		Firecrawl: config.FirecrawlConfig{APIKey: "test-key-123", APIURL: "https://api.firecrawl.dev"},
 		Sites:     map[string]config.SiteConfig{"kitapyurdu.com": {Proxy: "required", URLEnv: "DOCTOR_PROXY_URL"}},
 	}
-	report := doctorSources(sources, events, saved, false) + "\n" + doctorAccess(cfg, sources, false, false, "missing")
+	report := doctorSources(sources, events, saved, false) + "\n" + doctorAccess(cfg, sources, nil, false, false, "missing")
 
 	// Support level is an assessment; this run's outcome is separate evidence.
 	for _, want := range []string{
@@ -132,7 +140,8 @@ func TestDoctor(t *testing.T) {
 		"Canlı deneme yok: kısıtlı; izin gerekli",
 		"Canlı deneme yok: hazır uyarlama yok",
 		"Son kayıt: erişim reddedildi · http · " + recorded.Format(doctorTime),
-		"zorunlu proxy — DOCTOR_PROXY_URL: socks5://proxy.example:1080 (kimlik bilgisi tanımlı)",
+		"zorunlu proxy — DOCTOR_PROXY_URL: socks5 (kimlik bilgisi tanımlı)",
+		"Canlı proxy: denenmedi",
 		"--firecrawl onayı yok, ücretli çağrı yapılmadı",
 		"Blood Browser bulunamadı", bloodInstallURL, "Kanıt:",
 	} {
@@ -140,14 +149,14 @@ func TestDoctor(t *testing.T) {
 			t.Errorf("report missing %q\n%s", want, report)
 		}
 	}
-	for _, secret := range []string{"secret-token-1", "markup secret-2", "secret-pass", "test-key-123", "user:secret"} {
+	for _, secret := range []string{"secret-token-1", "markup secret-2", "secret-pass", "test-key-123", "user:secret", "proxy.example"} {
 		if strings.Contains(report, secret) {
 			t.Errorf("report leaked %q", secret)
 		}
 	}
 
 	// Explicit paid-provider consent changes the report, never the call count here.
-	if consent := doctorAccess(cfg, sources, true, false, "ok"); !strings.Contains(consent, "onay verildi; 1 uygun kaynak") {
+	if consent := doctorAccess(cfg, sources, nil, true, false, "ok"); !strings.Contains(consent, "onay verildi; 1 uygun kaynak") {
 		t.Errorf("cloud consent line: %s", consent)
 	}
 
@@ -161,6 +170,92 @@ func TestDoctor(t *testing.T) {
 		if !strings.HasPrefix(r.URL, "https://"+r.Source.Domain+"/") {
 			t.Errorf("unapproved destination %q for %s", r.URL, r.Source.Domain)
 		}
+	}
+}
+
+func TestDoctorProxyConfigRedaction(t *testing.T) {
+	const invalidName = "https://user:global-secret@proxy.example:443"
+	cfg := config.Config{Proxy: config.ProxyConfig{Enabled: true, URLEnv: invalidName}}
+	report := doctorAccess(cfg, nil, nil, false, false, "ok")
+	if !strings.Contains(report, "url_env geçerli bir ortam değişkeni adı olmalı") ||
+		strings.Contains(report, "global-secret") || strings.Contains(report, "proxy.example") {
+		t.Fatalf("invalid setting was not diagnosed safely: %s", report)
+	}
+
+	const name = "DOCTOR_INVALID_PROXY"
+	t.Setenv(name, "https://user:value-secret@proxy.example:65536")
+	cfg.Proxy.URLEnv = name
+	report = doctorAccess(cfg, nil, nil, false, false, "ok")
+	if !strings.Contains(report, name+": geçersiz proxy adresi") ||
+		strings.Contains(report, "value-secret") || strings.Contains(report, "proxy.example") {
+		t.Fatalf("invalid URL was not diagnosed safely: %s", report)
+	}
+}
+
+func TestDoctorReportsExercisedOptionalProxy(t *testing.T) {
+	const name = "DOCTOR_OPTIONAL_PROXY"
+	t.Setenv(name, "http://user:proxy-secret@proxy.example:3128")
+	cfg := config.Config{Proxy: config.ProxyConfig{Enabled: true, URLEnv: name}}
+	source := doctorSource("allowed.example", scraper.Supported)
+	report := doctorAccess(cfg, []scraper.Source{source}, map[string]string{
+		source.Domain: proxyProbeLine("http-proxy", scraper.MissingConfig, true),
+	}, false, false, "ok")
+	if !strings.Contains(report, "allowed.example: Canlı proxy: kimlik doğrulaması reddedildi · http-proxy") ||
+		strings.Contains(report, "denenmedi") || strings.Contains(report, "proxy-secret") || strings.Contains(report, "proxy.example") {
+		t.Fatalf("unexpected proxy assessment: %s", report)
+	}
+}
+
+func TestRootSignalCleanup(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("requires Unix process signals")
+	}
+	const childEnv = "TRBOOKSEARCH_TEST_SIGNAL_CHILD"
+	if os.Getenv(childEnv) == "1" {
+		rootCmd.SetArgs([]string{"doctor"})
+		doctorCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			defer fmt.Println("cleaned")
+			fmt.Println("ready")
+			<-cmd.Context().Done()
+			return nil
+		}
+		Execute()
+		return
+	}
+
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRootSignalCleanup$")
+			child.Env = append(os.Environ(), childEnv+"=1")
+			stdout, err := child.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			}()
+			lines := bufio.NewScanner(stdout)
+			if !lines.Scan() || lines.Text() != "ready" {
+				t.Fatalf("child did not start doctor: %q, %v", lines.Text(), lines.Err())
+			}
+			if err := child.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			if !lines.Scan() || lines.Text() != "cleaned" {
+				t.Fatalf("doctor did not clean up on %v: %q, %v", sig, lines.Text(), lines.Err())
+			}
+			for lines.Scan() {
+			}
+			if err := child.Wait(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
