@@ -50,16 +50,6 @@ nfpms:
       - archlinux
     bindir: /usr/bin
 
-scoops:
-  - name: trbooksearch
-    homepage: https://github.com/lynicis/trbooksearch
-    description: "Find the best book prices across Turkish online stores — all from your terminal."
-    license: MIT
-    repository:
-      owner: lynicis
-      name: scoop-bucket
-    commit_msg_template: "Scoop update for {{ .ProjectName }} version {{ .Tag }}"
-
 aurs:
   - name: trbooksearch-bin
     homepage: https://github.com/lynicis/trbooksearch
