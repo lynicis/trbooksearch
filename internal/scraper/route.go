@@ -115,6 +115,9 @@ func (r *Router) Fetch(ctx context.Context, req Request) (Page, error) {
 		if !canRetry && !unavailableBrowser {
 			break
 		}
+		if route == cloudRoute {
+			break // a paid provider attempt is never repeated within one Fetch
+		}
 		if route == directRoute && setting.Mode == "optional" {
 			if raw := os.Getenv(setting.URLEnv); raw != "" {
 				proxyURL, err = parseStoreProxy(raw)
@@ -166,8 +169,12 @@ func (r *Router) attempt(
 	if fetch == nil {
 		return page, &FetchError{Outcome: MissingConfig, Err: ErrBrowserMissing}
 	}
-	if _, err := r.storeIPs(ctx, target.Hostname()); err != nil {
-		return page, classifyStoreError(err)
+	// Only the direct browser route guards DNS locally; the enforcing proxy and
+	// the provider resolve the allowlisted destination themselves.
+	if route == directRoute {
+		if _, err := r.storeIPs(ctx, target.Hostname()); err != nil {
+			return page, classifyStoreError(err)
+		}
 	}
 	p, err := fetch(ctx, req)
 	p.BrowserMissing = p.BrowserMissing || errors.Is(err, ErrBrowserMissing)
@@ -187,7 +194,7 @@ func (r *Router) attempt(
 	if err != nil || target.Scheme == "https" && final.Scheme != "https" {
 		return page, &FetchError{Outcome: Denied}
 	}
-	if !strings.EqualFold(target.Hostname(), final.Hostname()) {
+	if route == directRoute && !strings.EqualFold(target.Hostname(), final.Hostname()) {
 		if _, err := r.storeIPs(ctx, final.Hostname()); err != nil {
 			return page, classifyStoreError(err)
 		}

@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lynicis/trbooksearch/internal/config"
 )
 
 func firecrawlTestRequest() Request {
@@ -146,6 +148,48 @@ func TestFirecrawlOversizeResponse(t *testing.T) {
 	if !errors.As(err, &fetchErr) || fetchErr.Outcome != Unverifiable {
 		t.Fatalf("oversize response error = %v, want unverifiable", err)
 	}
+}
+
+func TestCloudFallback(t *testing.T) {
+	t.Run("missing provider key keeps cloud unavailable and local sites working", func(t *testing.T) {
+		for _, key := range []string{"", "   "} {
+			origin := testRouteServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, "<p>local result</p>")
+			})
+			r := testRouter(t, config.Config{Firecrawl: config.FirecrawlConfig{APIKey: key}}, true)
+			if r.Cloud != nil {
+				t.Fatal("router exposed a cloud route without a provider key")
+			}
+			r.dial = testRouteDial(origin.Listener.Addr().String())
+
+			page, err := r.Fetch(t.Context(), testRouteRequest())
+			if err != nil || page.HTML != "<p>local result</p>" || page.Method != "http" {
+				t.Fatalf("HTTP site broke without cloud: %+v, %v", page, err)
+			}
+
+			r.Render = func(_ context.Context, req Request) (Page, error) {
+				return Page{HTML: "<p>rendered locally</p>", FinalURL: req.URL}, nil
+			}
+			renderReq := testRouteRequest()
+			renderReq.Render = true
+			page, err = r.Fetch(t.Context(), renderReq)
+			if err != nil || page.HTML != "<p>rendered locally</p>" || page.Method != "blood" {
+				t.Fatalf("browser site broke without cloud: %+v, %v", page, err)
+			}
+		}
+	})
+
+	t.Run("eligible source without consent never reaches the provider", func(t *testing.T) {
+		provider := testRouteServer(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("cloud was contacted without per-source consent")
+		})
+		client := NewFirecrawlClient("key", provider.URL)
+		t.Cleanup(client.http.CloseIdleConnections)
+		req := firecrawlTestRequest()
+		req.Source.Cloud = false
+		_, err := client.Fetch(t.Context(), req)
+		assertRouteError(t, err, Denied)
+	})
 }
 
 func TestFirecrawlRefusesUnsafeRequests(t *testing.T) {

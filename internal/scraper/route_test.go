@@ -51,7 +51,7 @@ func TestRouting(t *testing.T) {
 				})
 				server := testRouteServer(t, func(w http.ResponseWriter, req *http.Request) {
 					attempts <- "proxy"
-					if req.Method != http.MethodConnect || req.Host != routeIP+":80" {
+					if req.Method != http.MethodConnect || req.Host != routeStore+":80" {
 						t.Errorf("unexpected tunnel destination: %s %s", req.Method, req.Host)
 					}
 					w.WriteHeader(http.StatusBadGateway)
@@ -106,7 +106,7 @@ func TestRouting(t *testing.T) {
 			if req.Header.Get("Proxy-Authorization") != routeAuth {
 				t.Error("configured proxy did not receive credentials")
 			}
-			if req.Host != routeIP+":80" {
+			if req.Host != routeStore+":80" && req.Host != "catalog.example:80" {
 				t.Errorf("proxy tunnel destination = %q", req.Host)
 			}
 			if tunnels.Add(1) > 1 {
@@ -124,6 +124,11 @@ func TestRouting(t *testing.T) {
 		t.Setenv(routeEnv, strings.Replace(server.URL, "://", "://user:secret-sentinel@", 1))
 		t.Setenv("NO_PROXY", "books.example,catalog.example,93.184.215.14")
 		r := testRouter(t, routeRequiredConfig(), true)
+		var lookups atomic.Int32
+		r.lookupIP = func(context.Context, string, string) ([]netip.Addr, error) {
+			lookups.Add(1)
+			return []netip.Addr{netip.MustParseAddr(routeIP)}, nil
+		}
 		r.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr == routeIP+":80" {
 				direct.Add(1)
@@ -139,6 +144,93 @@ func TestRouting(t *testing.T) {
 		if tunnels.Load() != 2 || direct.Load() != 0 {
 			t.Fatalf("proxy tunnels = %d; direct dials = %d", tunnels.Load(), direct.Load())
 		}
+		if lookups.Load() != 0 {
+			t.Errorf("required mode made %d local DNS queries", lookups.Load())
+		}
+	})
+
+	t.Run("DNS-blocked site still reaches proxy and cloud", func(t *testing.T) {
+		attempts := make(chan string, 8)
+		server := testRouteServer(t, func(w http.ResponseWriter, req *http.Request) {
+			attempts <- "proxy"
+			if req.Method != http.MethodConnect || req.Host != routeStore+":80" {
+				t.Errorf("unexpected tunnel destination: %s %s", req.Method, req.Host)
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		t.Setenv(routeEnv, server.URL)
+		r := testRouter(t, config.Config{
+			Firecrawl: config.FirecrawlConfig{APIKey: "test-key"},
+			Proxy:     config.ProxyConfig{Enabled: true, URLEnv: routeEnv},
+		}, true)
+		r.lookupIP = func(context.Context, string, string) ([]netip.Addr, error) {
+			return nil, &net.DNSError{Err: "local resolution blocked", Name: routeStore, IsNotFound: true}
+		}
+		proxyAddr := server.Listener.Addr().String()
+		r.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if addr != proxyAddr {
+				t.Errorf("unexpected dial to %s", addr)
+				return nil, errors.New("unexpected dial")
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+		r.Cloud = func(_ context.Context, req Request) (Page, error) {
+			attempts <- "cloud"
+			return Page{HTML: "<p>cloud result</p>", FinalURL: req.URL}, nil
+		}
+		page, err := r.Fetch(t.Context(), testRouteRequest())
+		close(attempts)
+		var got []string
+		for method := range attempts {
+			got = append(got, method)
+		}
+		if !slices.Equal(got, []string{"proxy", "cloud"}) {
+			t.Fatalf("attempts = %v, want [proxy cloud]", got)
+		}
+		if err != nil || page.HTML != "<p>cloud result</p>" {
+			t.Fatalf("cloud did not return its page: %+v, %v", page, err)
+		}
+	})
+
+	t.Run("cloud failure is a single paid attempt", func(t *testing.T) {
+		attempts := make(chan string, 8)
+		var cloudCalls atomic.Int32
+		origin := testRouteServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			attempts <- "direct"
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		server := testRouteServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			attempts <- "proxy"
+			w.WriteHeader(http.StatusBadGateway)
+		})
+		t.Setenv(routeEnv, server.URL)
+		r := testRouter(t, routeOptionalConfig(), true)
+		proxyAddr, originAddr := server.Listener.Addr().String(), origin.Listener.Addr().String()
+		r.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dest := originAddr
+			if addr == proxyAddr {
+				dest = proxyAddr
+			}
+			return (&net.Dialer{}).DialContext(ctx, network, dest)
+		}
+		r.Cloud = func(context.Context, Request) (Page, error) {
+			attempts <- "cloud"
+			cloudCalls.Add(1)
+			return Page{}, &FetchError{Outcome: Failed, Retryable: true}
+		}
+		_, err := r.Fetch(t.Context(), testRouteRequest())
+		close(attempts)
+		var got []string
+		for method := range attempts {
+			got = append(got, method)
+		}
+		if !slices.Equal(got, []string{"direct", "proxy", "cloud"}) {
+			t.Fatalf("attempts = %v, want [direct proxy cloud]", got)
+		}
+		if n := cloudCalls.Load(); n != 1 {
+			t.Errorf("provider calls = %d, want 1", n)
+		}
+		assertRouteError(t, err, Failed)
 	})
 
 	t.Run("terminal origin responses do not switch identity", func(t *testing.T) {

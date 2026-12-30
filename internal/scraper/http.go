@@ -195,7 +195,9 @@ func classifyStoreError(err error) *FetchError {
 		return &FetchError{Outcome: Timeout, Retryable: true}
 	}
 	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) && dnsErr.IsTemporary {
+	if errors.As(err, &dnsErr) {
+		// A blocked or failed local resolution is a direct-route network failure;
+		// the proxy or provider route resolves the destination itself.
 		return &FetchError{Outcome: Failed, Retryable: true}
 	}
 	for _, transient := range []error{
@@ -218,25 +220,28 @@ func (r *Router) dialStore(
 	ctx, cancel := context.WithTimeout(ctx, storeDialTimeout)
 	defer cancel()
 
+	if proxyURL != nil {
+		// The enforcing proxy resolves the allowlisted host; the local resolver never learns it.
+		conn, err := r.dialStoreProxy(ctx, proxyURL, addr)
+		if err != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return conn, err
+	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, &FetchError{Outcome: Denied}
 	}
+
+	// Direct sockets connect to the validated literal, never a second DNS lookup.
+	// net/http still uses the original hostname for the HTTP Host and origin TLS checks.
 	ips, err := r.storeIPs(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-
-	// Both direct and proxied sockets connect to the validated literal, never a second DNS lookup.
-	// net/http still uses the original hostname for the HTTP Host and origin TLS checks.
 	ip := ips[attempt%len(ips)]
 	destination := net.JoinHostPort(ip.Unmap().String(), port)
-	var conn net.Conn
-	if proxyURL == nil {
-		conn, err = r.dial(ctx, network, destination)
-	} else {
-		conn, err = r.dialStoreProxy(ctx, proxyURL, destination)
-	}
+	conn, err := r.dial(ctx, network, destination)
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
