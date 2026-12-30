@@ -45,9 +45,8 @@ type Model struct {
 	showSkipped bool
 	notice      string
 
-	visible []offer.Result // filtered and sorted snapshot
+	visible []offer.Result // filtered snapshot in display and navigation order
 	leaders []offer.Result
-	rowLine []int // content line of each visible row
 
 	filterActive bool
 	filterInput  textinput.Model

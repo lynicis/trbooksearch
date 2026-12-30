@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -38,9 +39,7 @@ func (e *Engine) Search(ctx context.Context, q offer.Query) <-chan Event {
 	var workers sync.WaitGroup
 	for _, a := range e.adapters {
 		workers.Go(func() {
-			siteCtx, cancel := context.WithDeadline(ctx, start.Add(20*time.Second))
-			defer cancel()
-			ev := e.searchSite(siteCtx, a, q)
+			ev := e.searchSite(ctx, a, q, start.Add(20*time.Second))
 			ev.Duration = time.Since(start)
 			if ctx.Err() != nil {
 				return
@@ -59,7 +58,7 @@ func (e *Engine) Search(ctx context.Context, q offer.Query) <-chan Event {
 	return events
 }
 
-func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Query) Event {
+func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Query, deadline time.Time) Event {
 	source := a.Source()
 	ev := Event{Site: source.Domain, CheckedAt: time.Now()}
 	if !source.Eligible(true) {
@@ -67,18 +66,18 @@ func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Quer
 		ev.Reason = source.Evidence
 		return ev
 	}
+	siteCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	key := cache.Key{Site: ev.Site, Query: q, City: e.buyer.City, District: e.buyer.District}
-	var saved cache.Entry
-	if e.store != nil {
-		var err error
-		saved, err = e.store.Lookup(ctx, key, ev.CheckedAt)
+	if e.store != nil && !q.Refresh {
+		saved, err := e.store.Lookup(siteCtx, key, ev.CheckedAt)
 		if err != nil {
 			ev.Warning = "Önbellek okunamadı; canlı arama yapılıyor."
 		}
-		if q.ISBN != "" && !q.Refresh && q.ISBNMetadata == nil {
-			q.ISBNMetadata, _ = e.store.Metadata(ctx, q.ISBN, ev.CheckedAt)
+		if q.ISBN != "" && q.ISBNMetadata == nil {
+			q.ISBNMetadata, _ = e.store.Metadata(siteCtx, q.ISBN, ev.CheckedAt)
 		}
-		if !q.Refresh && saved.Fresh.Complete {
+		if saved.Fresh.Complete {
 			ev.Cache = "fresh"
 			ev.apply(saved.Fresh, q, e.buyer)
 			return ev
@@ -97,9 +96,9 @@ func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Quer
 		mu.Unlock()
 		return p, err
 	}
-	batch, err := a.Find(ctx, q, fetch)
+	batch, err := a.Find(siteCtx, q, fetch)
 	if err == nil {
-		err = ctx.Err()
+		err = siteCtx.Err()
 	}
 	if invalid := batch.Validate(); invalid != nil {
 		batch = offer.Batch{}
@@ -108,7 +107,7 @@ func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Quer
 		}
 	}
 	if err == nil {
-		if e.store != nil && e.store.Put(ctx, key, batch) != nil {
+		if e.store != nil && e.store.Put(siteCtx, key, batch) != nil {
 			ev.Warning = "Sonuçlar önbelleğe kaydedilemedi."
 		}
 		ev.apply(batch, q, e.buyer)
@@ -117,22 +116,34 @@ func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Quer
 	ev.Outcome, ev.Reason = failure(err)
 	if len(batch.Offers) > 0 {
 		ev.Results = offer.Compare(q, e.buyer, batch.Offers)
-	} else if ev.Outcome != scraper.Denied && ev.Outcome != scraper.RateLimited {
-		if len(saved.Fresh.Offers) > 0 {
-			ev.Cache = "partial"
-			ev.Results = offer.Compare(q, e.buyer, saved.Fresh.Offers)
+		return ev
+	}
+	if e.store == nil || ev.Outcome == scraper.Denied || ev.Outcome == scraper.RateLimited {
+		return ev
+	}
+
+	// Recheck after retrieval: cached rows can expire while the site is responding.
+	// Use the search context so a site timeout doesn't prevent local fallback.
+	saved, err := e.store.Lookup(ctx, key, time.Now())
+	if err != nil {
+		ev.Warning = "Önbellek okunamadı."
+		return ev
+	}
+	notRankable := func(r offer.Result) bool { return !r.Eligible || r.Total == nil }
+	ev.Results = slices.DeleteFunc(offer.Compare(q, e.buyer, saved.Fresh.Offers), notRankable)
+	if len(ev.Results) > 0 {
+		ev.Cache = "partial"
+	}
+	stale := slices.DeleteFunc(offer.Compare(q, e.buyer, saved.Expired), notRankable)
+	if len(stale) > 0 {
+		ev.Cache = "stale"
+		for i := range stale {
+			stale[i].Stale = true
+			stale[i].Eligible = false
+			stale[i].Total = nil
+			stale[i].Reason = "Süresi doldu; fiyat doğrulanamadı."
 		}
-		if len(saved.Expired) > 0 {
-			ev.Cache = "stale"
-			stale := offer.Compare(q, e.buyer, saved.Expired)
-			for i := range stale {
-				stale[i].Stale = true
-				stale[i].Eligible = false
-				stale[i].Total = nil
-				stale[i].Reason = "Süresi doldu; fiyat doğrulanamadı."
-			}
-			ev.Results = append(ev.Results, stale...)
-		}
+		ev.Results = append(ev.Results, stale...)
 	}
 	return ev
 }

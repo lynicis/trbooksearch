@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"sort"
 	"strings"
 	"time"
 
@@ -233,6 +234,9 @@ func (m *Model) refreshViewport() {
 	rows := m.allRows()
 	m.rowCount = len(rows)
 	m.visible = applySort(applyFilter(rows, m.filterInput.Value(), m.filterColumn), m.sortColumn, m.sortDirection)
+	if !m.flat && len(m.visible) > 1 {
+		groupRows(m.visible)
+	}
 	if n := len(m.visible); n > 0 {
 		at := m.cursor
 		if at >= n {
@@ -253,6 +257,19 @@ func (m *Model) refreshViewport() {
 	m.syncViewport()
 }
 
+// groupRows keeps each group together in first-seen order without reordering rows within it.
+func groupRows(rows []offer.Result) {
+	order := make(map[string]int)
+	for _, r := range rows {
+		if _, seen := order[r.Group]; !seen {
+			order[r.Group] = len(order)
+		}
+	}
+	if len(order) > 1 {
+		sort.SliceStable(rows, func(i, j int) bool { return order[rows[i].Group] < order[rows[j].Group] })
+	}
+}
+
 // syncViewport sizes the viewport around the panels actually shown, then redraws rows and leaders.
 func (m *Model) syncViewport() {
 	m.leaders = offer.Cheapest(m.visible, m.selectedGroup(), 3)
@@ -260,10 +277,9 @@ func (m *Model) syncViewport() {
 		return
 	}
 	m.viewport.SetHeight(m.viewportHeight())
-	lines, at := m.renderRows()
+	lines, selectedLine := m.renderRows()
 	m.viewport.SetContentLines(lines)
-	m.rowLine = at
-	if m.cursor < len(at) {
-		m.viewport.EnsureVisible(at[m.cursor], 0, 0)
+	if selectedLine >= 0 {
+		m.viewport.EnsureVisible(selectedLine, 0, 0)
 	}
 }

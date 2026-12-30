@@ -271,7 +271,7 @@ func TestEmptyStates(t *testing.T) {
 
 	// Covered search with zero offers is not a coverage failure.
 	m2 := newTestModel(make(chan engine.Event, 1), 1, true)
-	m2.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.NoMatch, Reason: "Arama ölçütlerine uyan teklif yok."})
+	m2.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.NoMatch, Complete: true, Reason: "Arama ölçütlerine uyan teklif yok."})
 	done, _ := m2.Update(streamEndMsg{})
 	view := done.(Model).View().Content
 	if !strings.Contains(view, "Arama ölçütlerine uyan teklif bulunamadı") {
@@ -292,6 +292,20 @@ func TestEmptyStates(t *testing.T) {
 	done, _ = m4.Update(streamEndMsg{})
 	if !strings.Contains(done.(Model).View().Content, "Kapsam eksik") {
 		t.Fatalf("skipped-only message missing: %q", done.(Model).View().Content)
+	}
+}
+
+func TestIncompleteNoMatchShowsCoverage(t *testing.T) {
+	m := newTestModel(nil, 2, true)
+	m.applyEvent(engine.Event{Site: "complete.com", Outcome: scraper.NoMatch, Complete: true})
+	m.applyEvent(engine.Event{Site: "partial.com", Outcome: scraper.NoMatch})
+	if view := m.View().Content; !strings.Contains(view, "partial.com: kapsam tamamlanmadı") {
+		t.Fatalf("incomplete coverage missing during search: %q", view)
+	}
+	done, _ := m.Update(streamEndMsg{})
+	view := done.(Model).View().Content
+	if !strings.Contains(view, "Kapsam eksik") || strings.Contains(view, "Arama ölçütlerine uyan teklif bulunamadı") {
+		t.Fatalf("incomplete search looked like a definitive no-match: %q", view)
 	}
 }
 
@@ -412,6 +426,68 @@ func TestGroupingAndFlat(t *testing.T) {
 	flatView := flat.View().Content
 	if strings.Contains(flatView, "━━━") {
 		t.Error("flat mode still shows group headings")
+	}
+}
+
+func TestNavigationFollowsGroupedDisplay(t *testing.T) {
+	first := result("s.com", "1", "First new", 100, 100, false)
+	used := result("s.com", "2", "Used copy", 200, 200, false)
+	used.Group, used.Offer.Condition = "g2", "good"
+	nextNew := result("s.com", "3", "Next new", 300, 300, false)
+
+	for _, tt := range []struct {
+		name string
+		flat bool
+		want []offer.Result
+	}{
+		{name: "grouped", want: []offer.Result{first, nextNew, used}},
+		{name: "flat", flat: true, want: []offer.Result{first, used, nextNew}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel(nil, 1, tt.flat)
+			var opened string
+			m.SetOpenURL(func(u string) error { opened = u; return nil })
+			m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+				Results: []offer.Result{first, used, nextNew}})
+
+			view := m.viewport.View()
+			last := -1
+			for _, want := range tt.want {
+				pos := strings.Index(view, want.Offer.Title)
+				if pos <= last {
+					t.Errorf("row %q missing or out of order: %q", want.Offer.Title, view)
+				}
+				last = pos
+			}
+			// A short viewport must scroll to keep the selected row in sight.
+			resized, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 4})
+			m = resized.(Model)
+			check := func(want offer.Result) {
+				t.Helper()
+				next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+				m = next.(Model)
+				if opened != want.Offer.URL {
+					t.Errorf("Enter opened %q, want %q", opened, want.Offer.URL)
+				}
+				view := m.viewport.View()
+				for line := range strings.SplitSeq(view, "\n") {
+					if strings.Contains(line, "▸ ") && strings.Contains(line, want.Offer.Title) {
+						return
+					}
+				}
+				t.Errorf("viewport does not show selected row %q: %q", want.Offer.Title, view)
+			}
+			for i, want := range tt.want {
+				if i > 0 {
+					next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+					m = next.(Model)
+				}
+				check(want)
+			}
+			next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+			m = next.(Model)
+			check(tt.want[1])
+		})
 	}
 }
 

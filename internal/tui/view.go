@@ -218,11 +218,10 @@ func (m Model) renderCoverage(b *strings.Builder) {
 	for _, site := range m.order {
 		ev := m.status[site]
 		switch ev.Outcome {
-		case scraper.Offers:
+		case scraper.Offers, scraper.ConfirmedEmpty, scraper.NoMatch:
 			if !ev.Complete {
 				lines = append(lines, warningStyle.Render(truncate(fmt.Sprintf("⚠ %s: kapsam tamamlanmadı", site), max(m.width, 20))))
 			}
-		case scraper.ConfirmedEmpty, scraper.NoMatch:
 		default:
 			reason := ev.Reason
 			if reason == "" {
@@ -538,32 +537,28 @@ func groupHeading(r offer.Result) string {
 	return strings.Join(parts, " • ")
 }
 
-// renderRows builds the viewport content and the content line of each visible row.
-func (m Model) renderRows() ([]string, []int) {
+// renderRows builds the viewport content and reports the selected row's line.
+func (m Model) renderRows() ([]string, int) {
 	if len(m.visible) == 0 {
-		return []string{"", "  " + m.emptyMessage()}, nil
+		return []string{"", "  " + m.emptyMessage()}, -1
 	}
 	c := tableCols(m.width)
 	lines := []string{"", tableHeader(c)}
-	var at []int
-	if m.flat {
-		for i := range m.visible {
-			at = append(at, len(lines))
-			lines = append(lines, m.renderRow(m.visible[i], i == m.cursor, c))
+	selectedLine := -1
+	for i, r := range m.visible {
+		if !m.flat && (i == 0 || r.Group != m.visible[i-1].Group) {
+			lines = append(lines, "", groupHeadingLine(r))
 		}
-	} else {
-		for _, g := range groupRows(m.visible) {
-			lines = append(lines, "", groupHeadingLine(g))
-			for _, r := range g.rows {
-				at = append(at, len(lines))
-				lines = append(lines, m.renderRow(r, r.ID == m.selectionID, c))
-			}
+		selected := i == m.cursor
+		if selected {
+			selectedLine = len(lines)
 		}
+		lines = append(lines, m.renderRow(r, selected, c))
 	}
 	if s := m.summaryLine(); s != "" {
 		lines = append(lines, "", s)
 	}
-	return lines, at
+	return lines, selectedLine
 }
 
 func (m Model) emptyMessage() string {
@@ -573,15 +568,13 @@ func (m Model) emptyMessage() string {
 	if m.searching {
 		return "Sonuçlar bekleniyor…"
 	}
-	for _, site := range m.order {
-		switch m.status[site].Outcome {
-		case scraper.Offers, scraper.ConfirmedEmpty, scraper.NoMatch:
-		default:
-			return "Kapsam eksik: hiçbir kaynak doğrulanmış sonuç veremedi"
-		}
+	if len(m.skipped) > 0 || len(m.order) < m.total {
+		return "Kapsam eksik: tüm kaynaklar doğrulanamadı"
 	}
-	if len(m.skipped) > 0 && len(m.order) == 0 {
-		return "Kapsam eksik: hiçbir kaynak doğrulanmış sonuç veremedi"
+	for _, site := range m.order {
+		if !m.status[site].Complete {
+			return "Kapsam eksik: tüm kaynaklar doğrulanamadı"
+		}
 	}
 	return "Arama ölçütlerine uyan teklif bulunamadı"
 }
@@ -606,33 +599,12 @@ func (m Model) summaryLine() string {
 	return dimStyle.Render("  " + strings.Join(parts, " • "))
 }
 
-type rowGroup struct {
-	key, heading string
-	rows         []offer.Result
-}
-
-// groupRows partitions the visible rows by comparability group, keeping order.
-func groupRows(visible []offer.Result) []rowGroup {
-	var out []rowGroup
-	index := make(map[string]int)
-	for _, r := range visible {
-		i, ok := index[r.Group]
-		if !ok {
-			i = len(out)
-			index[r.Group] = i
-			out = append(out, rowGroup{key: r.Group, heading: groupHeading(r)})
-		}
-		out[i].rows = append(out[i].rows, r)
-	}
-	return out
-}
-
-func groupHeadingLine(g rowGroup) string {
+func groupHeadingLine(r offer.Result) string {
 	style := usedSectionStyle
-	if len(g.rows) > 0 && g.rows[0].Offer.Condition == "new" {
+	if r.Offer.Condition == "new" {
 		style = newSectionStyle
 	}
-	return style.Render("━━━ " + g.heading + " ━━━")
+	return style.Render("━━━ " + groupHeading(r) + " ━━━")
 }
 
 func tableHeader(c cols) string {

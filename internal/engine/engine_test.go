@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/lynicis/trbooksearch/internal/cache"
@@ -118,6 +119,68 @@ func TestRefreshAndEligibility(t *testing.T) {
 	if e := run(); e.Outcome != scraper.Denied || len(e.Results) > 0 {
 		t.Fatal("access denial exposed saved rows")
 	}
+}
+
+func TestCacheFallbackRechecksFreshnessAtTimeout(t *testing.T) {
+	store, err := cache.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	synctest.Test(t, func(t *testing.T) {
+		const site = "books.example"
+		q := offer.Query{Text: "Dune", Limit: 5}
+		now := time.Now()
+		batch := dune(site, now)
+		batch.Complete = false
+		aging := batch.Offers[0]
+		aging.ListingID = "aging"
+		aging.CheckedAt = now.Add(-15*time.Minute + 5*time.Second)
+		unverified := batch.Offers[0]
+		unverified.ListingID, unverified.ISBN, unverified.Evidence = "unverified", "", nil
+		unknownTotal := aging
+		unknownTotal.ListingID, unknownTotal.Shipping = "unknown-total", nil
+		batch.Offers = append(batch.Offers, aging, unverified, unknownTotal)
+		if err := store.Put(t.Context(), cache.Key{Site: site, Query: q}, batch); err != nil {
+			t.Fatal(err)
+		}
+
+		a := fixtureAdapter{source: fixtureSource(site), find: func(ctx context.Context, _ offer.Query, _ scraper.FetchFunc) (offer.Batch, error) {
+			<-ctx.Done()
+			return offer.Batch{}, ctx.Err()
+		}}
+		events := New([]scraper.Adapter{a}, nil, store, offer.Buyer{}).Search(t.Context(), q)
+		ev := <-events
+		for range events {
+		}
+		if ev.Outcome != scraper.Timeout || ev.Complete || ev.Cache != "stale" {
+			t.Errorf("fallback status: outcome=%q complete=%t cache=%q", ev.Outcome, ev.Complete, ev.Cache)
+		}
+		if len(ev.Results) != 2 {
+			t.Errorf("fallback returned %d rows, want only the fresh and aged verified offers", len(ev.Results))
+		}
+		var freshSeen, staleSeen bool
+		for _, r := range ev.Results {
+			switch r.Offer.ListingID {
+			case "dune":
+				freshSeen = true
+				if !r.Eligible || r.Stale || r.Total == nil || *r.Total != 51600 {
+					t.Errorf("still-fresh offer should be rankable: %+v", r)
+				}
+			case "aging":
+				staleSeen = true
+				if !r.Stale || r.Eligible || r.Total != nil || !r.Offer.CheckedAt.Equal(aging.CheckedAt) {
+					t.Errorf("aged offer must be stale with its original check time and no total: %+v", r)
+				}
+			default:
+				t.Errorf("fallback returned unrankable offer %q", r.Offer.ListingID)
+			}
+		}
+		if !freshSeen || !staleSeen {
+			t.Error("fallback did not preserve both verified offers")
+		}
+	})
 }
 
 func TestPartialFailure(t *testing.T) {
