@@ -3,577 +3,311 @@ package scraper
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lynicis/trbooksearch/internal/config"
 )
 
-func TestNewFirecrawlClient(t *testing.T) {
-	client := NewFirecrawlClient("test-api-key", "https://api.firecrawl.dev")
-
-	if client.apiKey != "test-api-key" {
-		t.Errorf("apiKey = %q, want %q", client.apiKey, "test-api-key")
-	}
-	if client.apiURL != "https://api.firecrawl.dev" {
-		t.Errorf("apiURL = %q, want %q", client.apiURL, "https://api.firecrawl.dev")
-	}
-	if client.http == nil {
-		t.Fatal("http client is nil")
-	}
-	if client.http.Timeout != 180*time.Second {
-		t.Errorf("http timeout = %v, want %v", client.http.Timeout, 180*time.Second)
+func firecrawlTestRequest() Request {
+	return Request{
+		Source: Source{
+			Domain: "store.example", Hosts: []string{"store.example", "www.store.example"},
+			Support: Supported, Permitted: true, Implemented: true, HTTP: true, Cloud: true,
+		},
+		URL: "https://store.example/search?q=book",
 	}
 }
 
-func TestFetchHTML_Success(t *testing.T) {
-	const wantHTML = "<html><body><h1>Hello</h1></body></html>"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{
-				HTML: wantHTML,
-			},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	got, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != wantHTML {
-		t.Errorf("got %q, want %q", got, wantHTML)
-	}
-}
-
-func TestFetchHTML_SuccessWithWaitFor(t *testing.T) {
-	var receivedBody firecrawlRequest
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("reading request body: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
+func TestFirecrawlFetch(t *testing.T) {
+	const key = "fc-test-key"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v2/scrape" || r.Header.Get("Content-Type") != "application/json" {
+			t.Error("expected a JSON POST to /v2/scrape")
+		}
+		if r.Header.Get("Authorization") != "Bearer "+key || r.Header.Get("Cookie") != "" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("provider request is not using provider-only authentication")
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error("invalid provider request payload")
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if err := json.Unmarshal(body, &receivedBody); err != nil {
-			t.Errorf("unmarshaling request body: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
+		var timeout int64
+		if err := json.Unmarshal(body["timeout"], &timeout); err != nil || timeout < 1000 || timeout > 7000 {
+			t.Errorf("provider timeout = %d ms, want remaining caller time within 1000–7000 ms", timeout)
+		}
+		if string(body["url"]) != `"https://store.example/search?q=book"` ||
+			string(body["formats"]) != `["rawHtml"]` || string(body["waitFor"]) != `"#results"` {
+			t.Error("public store URL, raw HTML format, or selector missing")
+		}
+		for _, field := range []string{"headers", "cookies", "actions"} {
+			if _, sent := body[field]; sent {
+				t.Errorf("sent unrelated store setting %q to provider", field)
+			}
+		}
+		if string(body["proxy"]) != `"basic"` || string(body["maxAge"]) != "0" || string(body["storeInCache"]) != "false" {
+			t.Error("provider may upgrade its tier, serve stale data, or cache the search")
+		}
+		_, _ = fmt.Fprint(w, `{"success":true,"data":{"rawHtml":"<p>book result</p>","metadata":{"sourceURL":"https://store.example/search?q=book","url":"https://www.store.example/search?q=book","statusCode":200}}}`)
+	}))
+	defer server.Close()
+	client := NewFirecrawlClient(key, server.URL+"/")
+	defer client.http.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
+	defer cancel()
+	req := firecrawlTestRequest()
+	req.URL += "#private-fragment"
+	req.Render, req.WaitFor = true, "#results"
+	page, err := client.Fetch(ctx, req)
+	if err != nil || page.HTML != "<p>book result</p>" || page.FinalURL != "https://www.store.example/search?q=book" || page.Method != "firecrawl" {
+		t.Fatalf("Fetch did not return the provider's observed page: %+v, %v", page, err)
+	}
+}
+
+func TestFirecrawlErrors(t *testing.T) {
+	const secret = "synthetic-provider-secret"
+	tests := []struct {
+		name      string
+		status    int
+		body      string
+		outcome   Outcome
+		retryable bool
+	}{
+		{"provider credentials", 401, secret, MissingConfig, false},
+		{"provider credits", 402, secret, MissingConfig, false},
+		{"provider denial", 403, secret, Denied, false},
+		{"provider rate limit", 429, secret, RateLimited, false},
+		{"provider unavailable", 503, secret, Failed, true},
+		{"HTTP timeout", 408, secret, Timeout, true},
+		{"provider timeout", 400, `{"success":false,"code":"SCRAPE_TIMEOUT","error":"` + secret + `"}`, Timeout, true},
+		{"provider rate limit code", 200, `{"success":false,"code":"RATE_LIMITED","error":"` + secret + `"}`, RateLimited, false},
+		{"provider scrape failure", 200, `{"success":false,"error":"` + secret + `"}`, Failed, false},
+		{"origin denied", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"statusCode":403}}}`, Denied, false},
+		{"origin rate limit", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"statusCode":429}}}`, RateLimited, false},
+		{"challenge", 200, `{"success":true,"data":{"rawHtml":"<title>Just a moment...</title>","metadata":{"url":"https://store.example/","statusCode":200}}}`, Unverifiable, false},
+		{"blank", 200, `{"success":true,"data":{"rawHtml":" \t\n","metadata":{"url":"https://store.example/","statusCode":200}}}`, Unverifiable, false},
+		{"invalid JSON", 200, secret, Unverifiable, false},
+		{"trailing JSON", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"url":"https://store.example/","statusCode":200}}}{}`, Unverifiable, false},
+		{"missing final URL", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"sourceURL":"https://store.example/","statusCode":200}}}`, Unverifiable, false},
+		{"missing origin status", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"url":"https://store.example/"}}}`, Unverifiable, false},
+		{"off-site redirect", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"url":"https://unapproved.example/","statusCode":200}}}`, Denied, false},
+		{"TLS downgrade", 200, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"url":"http://store.example/","statusCode":200}}}`, Denied, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(tc.status)
+				_, _ = fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			client := NewFirecrawlClient(secret, server.URL)
+			defer client.http.CloseIdleConnections()
+			page, err := client.Fetch(t.Context(), firecrawlTestRequest())
+			var fetchErr *FetchError
+			if !errors.As(err, &fetchErr) || fetchErr.Outcome != tc.outcome || fetchErr.Retryable != tc.retryable {
+				t.Fatalf("Fetch error = %v, want %s (retryable: %t)", err, tc.outcome, tc.retryable)
+			}
+			if strings.Contains(fmt.Sprintf("%v %v", err, errors.Unwrap(err)), secret) || page.HTML != "" || page.FinalURL != "" {
+				t.Fatal("failed retrieval exposed untrusted data")
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("sent %d provider requests for one attempt", got)
+			}
+		})
+	}
+}
+
+func TestFirecrawlOversizeResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"success":true,"data":{"rawHtml":"<p>book</p>","metadata":{"url":"https://store.example/","statusCode":200}}}`)
+		w.(http.Flusher).Flush()
+		// A valid prefix is not permission to accept an unbounded response.
+		block := strings.Repeat(" ", 64<<10)
+		for range 160 {
+			if _, err := io.WriteString(w, block); err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	client := NewFirecrawlClient("key", server.URL)
+	defer client.http.CloseIdleConnections()
+	_, err := client.Fetch(t.Context(), firecrawlTestRequest())
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) || fetchErr.Outcome != Unverifiable {
+		t.Fatalf("oversize response error = %v, want unverifiable", err)
+	}
+}
+
+func TestCloudFallback(t *testing.T) {
+	t.Run("missing provider key keeps cloud unavailable and local sites working", func(t *testing.T) {
+		for _, key := range []string{"", "   "} {
+			origin := testRouteServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, "<p>local result</p>")
+			})
+			r := testRouter(t, config.Config{Firecrawl: config.FirecrawlConfig{APIKey: key}}, true)
+			if r.Cloud != nil {
+				t.Fatal("router exposed a cloud route without a provider key")
+			}
+			r.dial = testRouteDial(origin.Listener.Addr().String())
+
+			page, err := r.Fetch(t.Context(), testRouteRequest())
+			if err != nil || page.HTML != "<p>local result</p>" || page.Method != "http" {
+				t.Fatalf("HTTP site broke without cloud: %+v, %v", page, err)
+			}
+
+			r.Render = func(_ context.Context, req Request) (Page, error) {
+				return Page{HTML: "<p>rendered locally</p>", FinalURL: req.URL}, nil
+			}
+			renderReq := testRouteRequest()
+			renderReq.Render = true
+			page, err = r.Fetch(t.Context(), renderReq)
+			if err != nil || page.HTML != "<p>rendered locally</p>" || page.Method != "blood" {
+				t.Fatalf("browser site broke without cloud: %+v, %v", page, err)
+			}
+		}
+	})
+
+	t.Run("eligible source without consent never reaches the provider", func(t *testing.T) {
+		provider := testRouteServer(t, func(http.ResponseWriter, *http.Request) {
+			t.Error("cloud was contacted without per-source consent")
+		})
+		client := NewFirecrawlClient("key", provider.URL)
+		t.Cleanup(client.http.CloseIdleConnections)
+		req := firecrawlTestRequest()
+		req.Source.Cloud = false
+		_, err := client.Fetch(t.Context(), req)
+		assertRouteError(t, err, Denied)
+	})
+}
+
+func TestFirecrawlRefusesUnsafeRequests(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	tests := []struct {
+		name    string
+		key     string
+		apiURL  string
+		alter   func(*Request)
+		outcome Outcome
+	}{
+		{"missing key", " ", server.URL, nil, MissingConfig},
+		{"plaintext provider", "key", "http://192.0.2.1", nil, MissingConfig},
+		{"credentials in provider URL", "key", strings.Replace(server.URL, "://", "://user:secret@", 1), nil, MissingConfig},
+		{"no source consent", "key", server.URL, func(req *Request) { req.Source.Cloud = false }, Denied},
+		{"restricted source", "key", server.URL, func(req *Request) { req.Source.Support = Restricted }, Denied},
+		{"private route state", "key", server.URL, func(req *Request) { req.proxyURL = "http://user:secret@proxy.example" }, Denied},
+		{"store credentials", "key", server.URL, func(req *Request) { req.URL = "https://user:secret@store.example/" }, Denied},
+		{"store session", "key", server.URL, func(req *Request) { req.URL += "&%53essionId=secret" }, Denied},
+		{"path session", "key", server.URL, func(req *Request) { req.URL = "https://store.example/catalog;jsessionid=secret" }, Denied},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := firecrawlTestRequest()
+			if tc.alter != nil {
+				tc.alter(&req)
+			}
+			client := NewFirecrawlClient(tc.key, tc.apiURL)
+			defer client.http.CloseIdleConnections()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := client.Fetch(ctx, req)
+			var fetchErr *FetchError
+			if !errors.As(err, &fetchErr) || fetchErr.Outcome != tc.outcome {
+				t.Fatalf("Fetch error = %v, want %s", err, tc.outcome)
+			}
+		})
+	}
+	if calls.Load() != 0 {
+		t.Fatal("an unsafe request reached the provider")
+	}
+}
+
+func TestFirecrawlDoesNotFollowRedirects(t *testing.T) {
+	var redirectCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/scrape" {
+			http.Redirect(w, r, "/receive", http.StatusTemporaryRedirect)
 			return
 		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{
-				HTML: "<html></html>",
-			},
-		})
+		redirectCalls.Add(1)
 	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 5000)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if receivedBody.WaitFor != 5000 {
-		t.Errorf("waitFor = %d, want 5000", receivedBody.WaitFor)
-	}
-	if receivedBody.URL != "https://example.com" {
-		t.Errorf("url = %q, want %q", receivedBody.URL, "https://example.com")
-	}
-	if len(receivedBody.Formats) != 1 || receivedBody.Formats[0] != "html" {
-		t.Errorf("formats = %v, want [html]", receivedBody.Formats)
+	defer server.Close()
+	client := NewFirecrawlClient("secret", server.URL)
+	defer client.http.CloseIdleConnections()
+	_, err := client.Fetch(t.Context(), firecrawlTestRequest())
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) || fetchErr.Outcome != Denied || redirectCalls.Load() != 0 {
+		t.Fatalf("provider redirect was not rejected: %v", err)
 	}
 }
 
-func TestFetchHTML_NotIncludeWaitForWhenZero(t *testing.T) {
-	var rawBody map[string]any
+func TestFirecrawlRefusesBudgetBelowProviderMinimum(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("sent a paid request without enough remaining provider time")
+	}))
+	defer server.Close()
+	client := NewFirecrawlClient("key", server.URL)
+	defer client.http.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	_, err := client.Fetch(ctx, firecrawlTestRequest())
+	var fetchErr *FetchError
+	if !errors.As(err, &fetchErr) || fetchErr.Outcome != Timeout || fetchErr.Retryable {
+		t.Fatalf("Fetch error = %v, want non-retryable timeout", err)
+	}
+}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("reading request body: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
+func TestFirecrawlCancellation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprint(w, `{"success":true,`)
+		w.(http.Flusher).Flush()
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
 		}
-		if err := json.Unmarshal(body, &rawBody); err != nil {
-			t.Errorf("unmarshaling request body: %v", err)
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{
-				HTML: "<html></html>",
-			},
-		})
 	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if _, exists := rawBody["waitFor"]; exists {
-		t.Errorf("waitFor should be omitted when zero, but found %v", rawBody["waitFor"])
-	}
-}
-
-func TestFetchHTML_HTTPError(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		http.Error(w, "internal server error", http.StatusInternalServerError)
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	// Retries: 0 keeps the test fast and focused on the HTTP error surface.
-	_, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{Retries: 0})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	want := "firecrawl: HTTP 500:"
-	if len(err.Error()) < len(want) || err.Error()[:len(want)] != want {
-		t.Errorf("error = %q, want prefix %q", err.Error(), want)
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("attempts = %d, want 1 (retries disabled)", got)
-	}
-}
-
-func TestFetchHTML_APIError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(&map[string]any{
-			"success": false,
-			"data":    map[string]any{},
-			// No `code` field -> not retryable, avoids slow retry path in tests.
-			"error": "rate limit exceeded",
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	want := "firecrawl: API error: rate limit exceeded"
-	if err.Error() != want {
-		t.Errorf("error = %q, want %q", err.Error(), want)
-	}
-}
-
-func TestFetchHTML_EmptyHTML(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(&firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{
-				HTML: "",
-			},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	got, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got != "" {
-		t.Errorf("got %q, want empty string", got)
-	}
-}
-
-func TestFetchHTML_InvalidJSON(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("this is not json at all"))
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	want := "firecrawl: parse response:"
-	if len(err.Error()) < len(want) || err.Error()[:len(want)] != want {
-		t.Errorf("error = %q, want prefix %q", err.Error(), want)
-	}
-}
-
-func TestFetchHTML_ContextCanceled(t *testing.T) {
-	// Use a mutex-guarded flag so the handler can block until we cancel.
-	var mu sync.Mutex
-	handlerReached := false
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		handlerReached = true
-		mu.Unlock()
-		// Block long enough for the context to be canceled.
-		time.Sleep(2 * time.Second)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	client := NewFirecrawlClient("key", srv.URL)
-
-	errCh := make(chan error, 1)
+	defer server.Close()
+	defer close(release)
+	client := NewFirecrawlClient("key", server.URL)
+	defer client.http.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
 	go func() {
-		_, err := client.FetchHTML(ctx, "https://example.com", 0)
-		errCh <- err
+		_, err := client.Fetch(ctx, firecrawlTestRequest())
+		done <- err
 	}()
-
-	// Wait for the handler to be reached, then cancel.
-	for {
-		mu.Lock()
-		reached := handlerReached
-		mu.Unlock()
-		if reached {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("provider request did not start")
 	}
 	cancel()
-
 	select {
-	case err := <-errCh:
-		if err == nil {
-			t.Fatal("expected error after context cancellation, got nil")
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Fetch error = %v, want caller cancellation", err)
 		}
-		if ctx.Err() != context.Canceled {
-			t.Errorf("context error = %v, want context.Canceled", ctx.Err())
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for FetchHTML to return after context cancellation")
-	}
-}
-
-func TestFetchHTML_VerifyHeaders(t *testing.T) {
-	const apiKey = "fc-test-key-12345"
-	var gotContentType, gotAuth string
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotContentType = r.Header.Get("Content-Type")
-		gotAuth = r.Header.Get("Authorization")
-
-		// Also verify the HTTP method and path.
-		if r.Method != http.MethodPost {
-			t.Errorf("method = %q, want POST", r.Method)
-		}
-		if r.URL.Path != "/v1/scrape" {
-			t.Errorf("path = %q, want /v1/scrape", r.URL.Path)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(&firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{
-				HTML: "<html></html>",
-			},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient(apiKey, srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 0)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if gotContentType != "application/json" {
-		t.Errorf("Content-Type = %q, want %q", gotContentType, "application/json")
-	}
-	wantAuth := "Bearer " + apiKey
-	if gotAuth != wantAuth {
-		t.Errorf("Authorization = %q, want %q", gotAuth, wantAuth)
-	}
-}
-
-func TestFetchHTML_SendsTimeoutAndProxy(t *testing.T) {
-	var body firecrawlRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("reading body: %v", err)
-			http.Error(w, "bad", http.StatusBadRequest)
-			return
-		}
-		if err := json.Unmarshal(raw, &body); err != nil {
-			t.Errorf("unmarshal body: %v", err)
-			http.Error(w, "bad", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{HTML: "<html></html>"},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{
-		WaitFor: 8000,
-		Timeout: 120000,
-		Proxy:   "enhanced",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if body.Timeout != 120000 {
-		t.Errorf("timeout = %d, want 120000", body.Timeout)
-	}
-	if body.Proxy != "enhanced" {
-		t.Errorf("proxy = %q, want %q", body.Proxy, "enhanced")
-	}
-	if body.WaitFor != 8000 {
-		t.Errorf("waitFor = %d, want 8000", body.WaitFor)
-	}
-}
-
-func TestFetchHTML_OmitsTimeoutAndProxyWhenUnset(t *testing.T) {
-	var raw map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read body: %v", err)
-			http.Error(w, "bad", http.StatusBadRequest)
-			return
-		}
-		if err := json.Unmarshal(b, &raw); err != nil {
-			t.Errorf("unmarshal body: %v", err)
-			http.Error(w, "bad", http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{HTML: "<html></html>"},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := raw["timeout"]; ok {
-		t.Errorf("timeout should be omitted when zero, got %v", raw["timeout"])
-	}
-	if _, ok := raw["proxy"]; ok {
-		t.Errorf("proxy should be omitted when empty, got %v", raw["proxy"])
-	}
-	if _, ok := raw["waitFor"]; ok {
-		t.Errorf("waitFor should be omitted when zero, got %v", raw["waitFor"])
-	}
-}
-
-func TestFetchHTML_RetryOn408(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := atomic.AddInt32(&attempts, 1)
-		if n == 1 {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestTimeout)
-			_, _ = w.Write([]byte(`{"success":false,"code":"SCRAPE_TIMEOUT","error":"timed out"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{HTML: "<html>ok</html>"},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	html, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{Retries: 1})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if html != "<html>ok</html>" {
-		t.Errorf("html = %q, want %q", html, "<html>ok</html>")
-	}
-	if got := atomic.LoadInt32(&attempts); got != 2 {
-		t.Errorf("attempts = %d, want 2", got)
-	}
-}
-
-func TestFetchHTML_RetryOnScrapeTimeoutCode(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := atomic.AddInt32(&attempts, 1)
-		w.Header().Set("Content-Type", "application/json")
-		if n == 1 {
-			// 200 OK with success=false and a retryable code inside.
-			_ = json.NewEncoder(w).Encode(&map[string]any{
-				"success": false,
-				"code":    "SCRAPE_TIMEOUT",
-				"error":   "timed out",
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{HTML: "<html>retried</html>"},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	html, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{Retries: 1})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if html != "<html>retried</html>" {
-		t.Errorf("html = %q, want retried", html)
-	}
-	if got := atomic.LoadInt32(&attempts); got != 2 {
-		t.Errorf("attempts = %d, want 2", got)
-	}
-}
-
-func TestFetchHTML_NoRetryOn401(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{Retries: 3})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("attempts = %d, want 1 (non-retryable 401)", got)
-	}
-}
-
-func TestFetchHTML_RetryExhaustion(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusRequestTimeout)
-		_, _ = w.Write([]byte(`{"success":false,"code":"SCRAPE_TIMEOUT","error":"timed out"}`))
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTMLWithOptions(context.Background(), "https://example.com", FetchOptions{Retries: 1})
-	if err == nil {
-		t.Fatal("expected error after retry exhaustion, got nil")
-	}
-	if got := atomic.LoadInt32(&attempts); got != 2 {
-		t.Errorf("attempts = %d, want 2 (initial + 1 retry)", got)
-	}
-}
-
-func TestFetchHTML_BackwardsCompatSendsTimeout(t *testing.T) {
-	var body firecrawlRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		_ = json.Unmarshal(raw, &body)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(firecrawlResponse{
-			Success: true,
-			Data: struct {
-				HTML     string         `json:"html"`
-				Metadata map[string]any `json:"metadata"`
-			}{HTML: "<html></html>"},
-		})
-	}))
-	defer srv.Close()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTML(context.Background(), "https://example.com", 5000)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	// The legacy FetchHTML path should now apply a generous timeout so heavy
-	// SPA pages do not time out on Firecrawl's default.
-	if body.Timeout != 90000 {
-		t.Errorf("timeout = %d, want 90000 (legacy default)", body.Timeout)
-	}
-	if body.WaitFor != 5000 {
-		t.Errorf("waitFor = %d, want 5000", body.WaitFor)
-	}
-}
-
-func TestFetchHTML_RetryRespectsContext(t *testing.T) {
-	var attempts int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&attempts, 1)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusRequestTimeout)
-		_, _ = w.Write([]byte(`{"success":false,"code":"SCRAPE_TIMEOUT"}`))
-	}))
-	defer srv.Close()
-
-	// Context cancels before the 2s backoff elapses, so no retry should fire.
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-
-	client := NewFirecrawlClient("key", srv.URL)
-	_, err := client.FetchHTMLWithOptions(ctx, "https://example.com", FetchOptions{Retries: 5})
-	if err == nil {
-		t.Fatal("expected error (context deadline), got nil")
-	}
-	if got := atomic.LoadInt32(&attempts); got != 1 {
-		t.Errorf("attempts = %d, want 1 (context killed retry backoff)", got)
+	case <-time.After(time.Second):
+		t.Fatal("provider request did not stop after caller cancellation")
 	}
 }

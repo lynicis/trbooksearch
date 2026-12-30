@@ -2,117 +2,215 @@ package sites
 
 import (
 	"context"
-	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
+
+	"golang.org/x/net/html"
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/lynicis/trbooksearch/internal/offer"
+	"github.com/lynicis/trbooksearch/internal/relevance"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
 const (
-	dolapBaseURL   = "https://dolap.com"
-	dolapSearchURL = dolapBaseURL + "/ara?q=%s"
+	dolapDomain    = "dolap.com"
+	dolapSearchURL = "https://dolap.com/ara?q={query}"
+	dolapCards     = "div.col-xs-6.col-md-4"
 )
 
-type Dolap struct {
-	limit     int
-	firecrawl *scraper.FirecrawlClient
+var dolapListingRe = regexp.MustCompile(`-(\d+)(?:[/?#]|$)`)
+
+type dolapAdapter struct{}
+
+func NewDolap() scraper.Adapter { return dolapAdapter{} }
+
+func (dolapAdapter) Source() scraper.Source { return sourceFor(dolapDomain) }
+
+func (a dolapAdapter) Find(ctx context.Context, q offer.Query, fetch scraper.FetchFunc) (offer.Batch, error) {
+	batch := offer.Batch{CheckedAt: time.Now()}
+	req := scraper.Request{
+		Source:  a.Source(),
+		URL:     strings.Replace(dolapSearchURL, "{query}", url.QueryEscape(queryText(q)), 1),
+		Render:  true,
+		WaitFor: dolapCards,
+	}
+	doc, err := dolapDocument(ctx, req, fetch)
+	if err != nil {
+		return batch, err
+	}
+	seen := map[string]bool{}
+	anyCard := false
+	for _, card := range doc.Find(dolapCards).EachIter() {
+		if err := ctx.Err(); err != nil {
+			return batch, err
+		}
+		if !dolapVisible(card) {
+			continue
+		}
+		anyCard = true
+		o, ok := dolapCopy(card)
+		if !ok {
+			continue
+		}
+		id := o.ListingID
+		if id == "" {
+			id = o.URL
+		}
+		if seen[id] {
+			continue
+		}
+		if q.Limit > 0 && len(batch.Offers) >= q.Limit {
+			break
+		}
+		seen[id] = true
+		o.CheckedAt = batch.CheckedAt
+		batch.Offers = append(batch.Offers, o)
+	}
+	if len(batch.Offers) == 0 {
+		if !anyCard && dolapEmpty(doc) {
+			batch.ConfirmedEmpty, batch.Complete = true, true
+			return batch, nil
+		}
+		if !anyCard {
+			return batch, &scraper.FetchError{Outcome: scraper.LayoutChanged}
+		}
+	}
+	return batch, nil
 }
 
-func NewDolap(limit int) *Dolap {
-	return &Dolap{limit: limit}
+func dolapDocument(ctx context.Context, req scraper.Request, fetch scraper.FetchFunc) (*goquery.Document, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	page, err := fetch(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(page.HTML))
+	if err != nil {
+		return nil, &scraper.FetchError{Outcome: scraper.LayoutChanged, Err: err}
+	}
+	if dolapBlocked(doc) {
+		return nil, &scraper.FetchError{Outcome: scraper.Denied}
+	}
+	return doc, nil
 }
 
-func (d *Dolap) Name() string                                 { return "dolap.com" }
-func (d *Dolap) SiteCategory() scraper.Category               { return scraper.UsedBook }
-func (d *Dolap) SetFirecrawl(client *scraper.FirecrawlClient) { d.firecrawl = client }
-
-func (d *Dolap) Search(ctx context.Context, query string, searchType scraper.SearchType) ([]scraper.BookResult, error) {
-	if d.firecrawl == nil {
-		return nil, fmt.Errorf("dolap.com Firecrawl gerektirir (--firecrawl bayrağını kullanın)")
-	}
-
-	searchURL := fmt.Sprintf(dolapSearchURL, url.QueryEscape(query))
-
-	pageHTML, err := d.firecrawl.FetchHTMLWithOptions(ctx, searchURL, scraper.FetchOptions{
-		WaitFor: 5000,
-		Timeout: 120000,
-		Proxy:   "auto",
-		Retries: 1,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("dolap: %w", err)
-	}
-	if pageHTML == "" {
-		return nil, nil
-	}
-
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(pageHTML))
-	if err != nil {
-		return nil, fmt.Errorf("dolap: parsing HTML: %w", err)
-	}
-
-	var results []scraper.BookResult
-
-	doc.Find("div.col-xs-6.col-md-4").Each(func(i int, card *goquery.Selection) {
-		if len(results) >= d.limit {
-			return
+func dolapBlocked(doc *goquery.Document) bool {
+	title := strings.ToLower(strings.TrimSpace(doc.Find("title").First().Text()))
+	for _, prefix := range []string{"just a moment", "attention required", "access denied", "request blocked", "robot check", "verify you are human"} {
+		if strings.HasPrefix(title, prefix) {
+			return true
 		}
+	}
+	return strings.Contains(strings.ToLower(doc.Find("h1").First().Text()), "make sure you're not a robot")
+}
 
-		// Title (brand/publisher from card)
-		title := strings.TrimSpace(card.Find(".detail-footer .title-info-block .title").Text())
-		// Category detail (e.g. "Edebiyat", "Diğer Kitap & Dergi")
-		detail := strings.TrimSpace(card.Find(".detail-footer .title-info-block .detail").Text())
-
-		// Build a combined title
-		displayTitle := title
-		if detail != "" && detail != title {
-			displayTitle = title + " - " + detail
+func dolapEmpty(doc *goquery.Document) bool {
+	for _, node := range doc.Find("*").EachIter() {
+		if !dolapVisible(node) {
+			continue
 		}
+		switch relevance.NormalizeTurkish(dolapText(node)) {
+		case "aramaniza uygun sonuc bulunamadi", "aramaniza uygun ilan bulunamadi", "aramaniza uygun urun bulunamadi",
+			"aramaniza uygun kitap bulunamadi", "hicbir sonuc bulunamadi", "sonuc bulunamadi", "ilan bulunamadi":
+			return true
+		}
+	}
+	return false
+}
 
-		// Price
-		priceText := strings.TrimSpace(card.Find(".price-detail .price").Text())
-		price := scraper.ParsePrice(priceText)
+// dolapText returns the element's own text only, so an invisible descendant
+// never leaks through a visible wrapper.
+func dolapText(s *goquery.Selection) string {
+	var b strings.Builder
+	for _, child := range s.Contents().Nodes {
+		if child.Type == html.TextNode {
+			b.WriteString(child.Data)
+		}
+	}
+	return b.String()
+}
 
-		// Seller
-		seller := strings.TrimSpace(card.Find(".detail-head .title-stars-block .title").Text())
-
-		// Product URL
-		productURL := ""
-		if href, exists := card.Find(".img-block a").First().Attr("href"); exists {
-			href = strings.TrimSpace(href)
-			if href != "" && !strings.HasPrefix(href, "http") {
-				href = dolapBaseURL + href
+func dolapVisible(s *goquery.Selection) bool {
+	for node := s.Get(0); node != nil; node = node.Parent {
+		if node.Data == "template" || node.Data == "noscript" {
+			return false
+		}
+		for _, attr := range node.Attr {
+			switch attr.Key {
+			case "hidden":
+				return false
+			case "aria-hidden":
+				if strings.EqualFold(attr.Val, "true") {
+					return false
+				}
+			case "class":
+				for _, class := range strings.Fields(attr.Val) {
+					if class == "hidden" || class == "d-none" {
+						return false
+					}
+				}
+			case "style":
+				if strings.Contains(strings.ToLower(strings.Join(strings.Fields(attr.Val), "")), "display:none") {
+					return false
+				}
 			}
-			productURL = href
 		}
+	}
+	return true
+}
 
-		// Condition from label badge
-		condition := "İkinci El"
-		labelText := strings.TrimSpace(card.Find(".label-block span").Text())
-		if strings.Contains(strings.ToLower(labelText), "yeni") {
-			condition = labelText
+// dolapCopy keeps only cards whose declared detail names a book category; the
+// marketplace also lists fashion, and a bundle price must not reach the list.
+func dolapCopy(card *goquery.Selection) (offer.Offer, bool) {
+	detail := strings.TrimSpace(card.Find(".detail-footer .title-info-block .detail").First().Text())
+	if detail != "" && !dolapBookDetail(detail) {
+		return offer.Offer{}, false
+	}
+	href := strings.TrimSpace(card.Find(".img-block a").First().AttrOr("href", ""))
+	o := offer.Offer{
+		Site:      dolapDomain,
+		Title:     strings.TrimSpace(card.Find(".detail-footer .title-info-block .title").First().Text()),
+		URL:       productURL(dolapDomain, href),
+		ListingID: dolapListingID(href),
+		Seller:    strings.TrimSpace(card.Find(".detail-head .title-stars-block .title").First().Text()),
+	}
+	if o.Title == "" || o.URL == "" {
+		return offer.Offer{}, false
+	}
+	amount, err := offer.ParseTRY(strings.TrimSpace(card.Find(".price-detail .price").First().Text()))
+	if err != nil || amount <= 0 {
+		return offer.Offer{}, false
+	}
+	o.Price = amount
+	o.RawCondition = strings.TrimSpace(card.Find(".label-block span").First().Text())
+	if strings.Contains(relevance.NormalizeTurkish(o.RawCondition), "yeni") {
+		o.Condition = "new"
+	}
+	return o, true
+}
+
+func dolapListingID(href string) string {
+	if id := dolapListingRe.FindStringSubmatch(href); id != nil {
+		return id[1]
+	}
+	return ""
+}
+
+func dolapBookDetail(detail string) bool {
+	for _, word := range relevance.Tokenize(detail) {
+		switch word {
+		case "kitap", "kitaplar", "edebiyat", "roman", "dergi":
+			return true
 		}
-
-		if displayTitle == "" || price <= 0 {
-			return
-		}
-
-		results = append(results, scraper.BookResult{
-			Title:        displayTitle,
-			Price:        price,
-			TotalPrice:   price,
-			CargoFee:     0,
-			CargoUnknown: true,
-			Condition:    condition,
-			Seller:       seller,
-			URL:          productURL,
-			Site:         "dolap.com",
-			Category:     scraper.UsedBook,
-		})
-	})
-
-	return results, nil
+	}
+	return false
 }

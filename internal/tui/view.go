@@ -3,10 +3,10 @@ package tui
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
-	"time"
 
-	"github.com/lynicis/trbooksearch/internal/engine"
+	"github.com/lynicis/trbooksearch/internal/offer"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 
 	tea "charm.land/bubbletea/v2"
@@ -38,20 +38,7 @@ var (
 	bronzeStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("208"))
 )
 
-// Column widths
-const (
-	colSite      = 18
-	colTitle     = 40
-	colAuthor    = 20
-	colSeller    = 16
-	colPrice     = 10
-	colCargo     = 10
-	colTotal     = 10
-	colRelevance = 6
-	colNote      = 20
-)
-
-// Column index constants for filter/sort
+// Column index constants for filter/sort; columnNames mirrors the table header.
 const (
 	colIdxSite      = 0
 	colIdxTitle     = 1
@@ -63,6 +50,68 @@ const (
 	colIdxRelevance = 7
 )
 
+var columnNames = []string{"Site", "Başlık", "Yazar", "Satıcı", "Fiyat", "Kargo", "Toplam", "Alaka"}
+
+// cols is the visible column layout, adapted to the terminal width.
+type cols struct {
+	site, title, author, seller, price, cargo, total, rel, note int
+	hasAuthor, hasSeller, hasCargo, hasRel, hasNote             bool
+}
+
+func (c cols) width() int {
+	w := c.site + c.title + c.price + c.total + 3
+	if c.hasAuthor {
+		w += c.author + 1
+	}
+	if c.hasSeller {
+		w += c.seller + 1
+	}
+	if c.hasCargo {
+		w += c.cargo + 1
+	}
+	if c.hasRel {
+		w += c.rel + 1
+	}
+	if c.hasNote {
+		w += c.note + 1
+	}
+	return w
+}
+
+// tableCols drops the least important columns until the table fits the width.
+func tableCols(width int) cols {
+	c := cols{site: 14, title: 40, author: 16, seller: 14, price: 10, cargo: 10, total: 10, rel: 6, note: 20,
+		hasAuthor: true, hasSeller: true, hasCargo: true, hasRel: true, hasNote: true}
+	budget := width - 4 // indent + selection marker; leaves room for the scrollbar
+	for c.width() > budget {
+		switch {
+		case c.hasNote:
+			c.hasNote = false
+		case c.hasRel:
+			c.hasRel = false
+		case c.hasAuthor:
+			c.hasAuthor = false
+		case c.title > 12:
+			c.title--
+		case c.hasCargo:
+			c.hasCargo = false
+		case c.hasSeller:
+			c.hasSeller = false
+		case c.site > 10:
+			c.site--
+		case c.price > 8:
+			c.price--
+		case c.total > 8:
+			c.total--
+		case c.title > 4:
+			c.title--
+		default:
+			return c // nothing left to drop; very narrow terminals may wrap
+		}
+	}
+	return c
+}
+
 // View renders the TUI.
 func (m Model) View() tea.View {
 	if m.Quitting {
@@ -70,283 +119,616 @@ func (m Model) View() tea.View {
 	}
 
 	var b strings.Builder
-
-	if m.searching {
-		m.renderSearching(&b)
-		b.WriteString("\n")
-		b.WriteString(helpStyle.Render("q: çıkış"))
-		b.WriteString("\n")
-	} else {
-		// Header
-		fmt.Fprintf(&b, " %s Arama: %s\n",
-			titleStyle.Render("📖"),
-			titleStyle.Render(fmt.Sprintf("%q", m.searchOpts.Query)),
-		)
-
-		// Cheapest 3 panel (always from full results, not filtered)
-		cheapest3 := renderCheapest3(m.results.Results)
-		if cheapest3 != "" {
-			b.WriteString(cheapest3)
-		}
-
-		// Filter bar (when typing) or filter indicator (when confirmed)
-		if m.filterActive {
-			colLabel := "Tümü"
-			colNames := []string{"Site", "Başlık", "Yazar", "Satıcı", "Fiyat", "Kargo", "Toplam", "Alaka"}
-			if m.filterColumn >= 0 && m.filterColumn < len(colNames) {
-				colLabel = colNames[m.filterColumn]
-			}
-			fmt.Fprintf(&b, " 🔍 [%s] %s\n", colLabel, m.filterInput.View())
-		} else if m.filterInput.Value() != "" {
-			// Show confirmed filter indicator
-			colLabel := "Tümü"
-			colNames := []string{"Site", "Başlık", "Yazar", "Satıcı", "Fiyat", "Kargo", "Toplam", "Alaka"}
-			if m.filterColumn >= 0 && m.filterColumn < len(colNames) {
-				colLabel = colNames[m.filterColumn]
-			}
-			b.WriteString(dimStyle.Render(fmt.Sprintf(" 🔍 [%s] %q  (/ düzenle • esc temizle)", colLabel, m.filterInput.Value())))
-			b.WriteString("\n")
-		}
-
-		// Sort indicator (when not default)
-		if m.sortColumn != -1 && m.sortDirection != 2 {
-			colNames := []string{"Site", "Başlık", "Yazar", "Satıcı", "Fiyat", "Kargo", "Toplam", "Alaka"}
-			arrow := "↑"
-			if m.sortDirection == 1 {
-				arrow = "↓"
-			}
-			b.WriteString(dimStyle.Render(fmt.Sprintf(" Sıralama: %s %s", colNames[m.sortColumn], arrow)))
-			b.WriteString("\n")
-		}
-
-		// Scrollable viewport with scrollbar
-		if m.viewportReady {
-			vpContent := m.viewport.View()
-			vpLines := strings.Split(vpContent, "\n")
-			totalContentLines := m.viewport.TotalLineCount()
-			needsScrollbar := totalContentLines > m.viewport.Height()
-
-			if needsScrollbar {
-				b.WriteString(renderWithScrollbar(vpLines, m.viewport.Height(), m.viewport.ScrollPercent()))
-			} else {
-				b.WriteString(vpContent)
-			}
-		}
-
-		// Footer with help
-		b.WriteString("\n")
-		totalContentLines := m.viewport.TotalLineCount()
-		scrollPct := m.viewport.ScrollPercent() * 100
-		footer := fmt.Sprintf(" ↑↓ kaydır • / filtre • 1-8 sütun • s sırala • q çıkış • %%%d", int(scrollPct))
-		if totalContentLines <= m.viewport.Height() {
-			footer = " / filtre • 1-8 sütun • s sırala • q çıkış"
-		}
-		b.WriteString(helpStyle.Render(footer))
+	var panels strings.Builder
+	m.renderPanels(&panels)
+	if s := panels.String(); s != "" {
+		b.WriteString(s)
 		b.WriteString("\n")
 	}
+	if m.viewportReady {
+		vp := m.viewport.View()
+		if m.viewport.TotalLineCount() > m.viewport.Height() {
+			b.WriteString(renderWithScrollbar(strings.Split(vp, "\n"), m.viewport.Height(), m.viewport.ScrollPercent()))
+		} else {
+			b.WriteString(vp)
+		}
+	}
+	b.WriteString("\n")
+	b.WriteString(helpStyle.Render(truncate(m.footerText(), max(m.width, 20))))
 
 	v := tea.NewView(b.String())
 	v.AltScreen = true
 	return v
 }
 
-// renderSearching shows the spinner and per-site status.
-func (m Model) renderSearching(b *strings.Builder) {
-	fmt.Fprintf(b, "%s Aranıyor: %s  %s\n\n",
-		m.spinner.View(),
-		titleStyle.Render(fmt.Sprintf("%q", m.searchOpts.Query)),
-		dimStyle.Render(fmt.Sprintf("(%.1fs)", m.elapsed.Seconds())),
-	)
-
-	for _, sc := range m.engine.Scrapers() {
-		status, ok := m.statuses[sc.Name()]
-		if !ok {
-			status = engine.SiteStatus{Site: sc.Name(), Status: "pending"}
-		}
-
-		var icon, detail string
-		switch status.Status {
-		case "done":
-			icon = priceStyle.Render("✓")
-			detail = dimStyle.Render(fmt.Sprintf("(%d sonuç)", status.Count))
-		case "error":
-			icon = errorStyle.Render("✗")
-			errMsg := "hata"
-			if status.Err != nil {
-				errMsg = status.Err.Error()
-				if len(errMsg) > 40 {
-					errMsg = errMsg[:40] + "…"
-				}
-			}
-			detail = errorStyle.Render(fmt.Sprintf("(%s)", errMsg))
-		case "searching":
-			icon = warningStyle.Render("⏳")
-			detail = ""
-		default:
-			icon = dimStyle.Render("⏳")
-			detail = ""
-		}
-
-		fmt.Fprintf(b, "  %s %s %s\n", icon, sc.Name(), detail)
+func (m Model) footerText() string {
+	s := " ↑↓ seçim • enter aç • d ayrıntı • k kapsam • / filtre • 1-8 sütun • s sırala • q çıkış"
+	if !m.searching && m.viewportReady && m.viewport.TotalLineCount() > m.viewport.Height() {
+		s += fmt.Sprintf(" • %%%d", int(m.viewport.ScrollPercent()*100))
 	}
+	return s
 }
 
-// renderCheapest3 renders the top 3 cheapest unique books panel.
-// Deduplicates by URL+Site so loyalty/cargo variants of the same listing
-// don't occupy multiple slots. Shows the cheapest variant of each unique book.
-func renderCheapest3(results []scraper.BookResult) string {
-	if len(results) == 0 {
-		return ""
+// renderPanels draws every block above the viewport; each block is one or more
+// complete lines, and the viewport height is derived from what is actually shown.
+func (m Model) renderPanels(b *strings.Builder) {
+	blocks := []func(*strings.Builder){
+		m.renderHeader, m.renderBrowserPrompt, m.renderSkipped, m.renderCoverage,
+		m.renderFilterBar, m.renderSortLine, m.renderLeaders, m.renderNotice, m.renderDetailsPanel,
 	}
-
-	// Collect unique books (by URL+Site), keeping only the cheapest variant
-	seen := make(map[string]bool)
-	var unique []scraper.BookResult
-	for _, r := range results {
-		key := r.Site + "|" + r.URL
-		if r.URL == "" {
-			key = r.Site + "|" + r.Title
-		}
-		if seen[key] {
+	first := true
+	for _, block := range blocks {
+		var sb strings.Builder
+		block(&sb)
+		if sb.Len() == 0 {
 			continue
 		}
-		seen[key] = true
-		unique = append(unique, r)
-	}
-
-	count := 3
-	if len(unique) < count {
-		count = len(unique)
-	}
-	if count == 0 {
-		return ""
-	}
-
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(" En Ucuz 3 Sonuç"))
-	b.WriteString("\n")
-
-	rankStyles := []lipgloss.Style{goldStyle, silverStyle, bronzeStyle}
-	rankLabels := []string{"1.", "2.", "3."}
-
-	for i := 0; i < count; i++ {
-		r := unique[i]
-		style := rankStyles[i]
-		label := style.Render(rankLabels[i])
-
-		titleText := style.Render(truncate(r.Title, 35))
-		if r.URL != "" {
-			titleText = hyperlink(r.URL, titleText)
+		if !first {
+			b.WriteString("\n")
 		}
-
-		card := fmt.Sprintf("  %s %s - %s | %s",
-			label,
-			titleText,
-			dimStyle.Render(r.Site),
-			priceStyle.Render(fmt.Sprintf("%.2f₺", r.TotalPrice)),
-		)
-		if r.Seller != "" {
-			card += " | " + dimStyle.Render(truncate(r.Seller, 15))
-		}
-		b.WriteString(card + "\n")
+		first = false
+		b.WriteString(sb.String())
 	}
-
-	return b.String()
 }
 
-// renderTable renders a formatted table of book results.
-func renderTable(b *strings.Builder, results []scraper.BookResult) {
-	header := fmt.Sprintf("  %-*s %-*s %-*s %-*s %*s %*s %*s %*s %-*s",
-		colSite, "Site",
-		colTitle, "Başlık",
-		colAuthor, "Yazar",
-		colSeller, "Satıcı",
-		colPrice, "Fiyat",
-		colCargo, "Kargo",
-		colTotal, "Toplam",
-		colRelevance, "Alaka",
-		colNote, "Not",
-	)
-	b.WriteString(headerStyle.Render(header))
+func (m Model) renderHeader(b *strings.Builder) {
+	elapsed := dimStyle.Render(fmt.Sprintf("(%.1fs)", m.elapsed.Seconds()))
+	if m.searching {
+		fmt.Fprintf(b, "%s Aranıyor: %s %s",
+			m.spinner.View(),
+			titleStyle.Render(fmt.Sprintf("%d/%d kaynak • %d sonuç", m.received, m.total, m.rowCount)),
+			elapsed)
+		return
+	}
+	fmt.Fprintf(b, "📖 %s %s",
+		titleStyle.Render(fmt.Sprintf("%d kaynak • %d sonuç", m.total, m.rowCount)),
+		elapsed)
+}
+
+// renderBrowserPrompt shows one persistent Turkish prompt, even when other
+// sources succeeded. The install URL is never truncated.
+func (m Model) renderBrowserPrompt(b *strings.Builder) {
+	if !m.browserMissing {
+		return
+	}
+	b.WriteString(warningStyle.Render(truncate("⚠ Blood Browser bulunamadı; bazı sayfalar açılamadı. Yükleyin:", max(m.width, 30))))
 	b.WriteString("\n")
+	b.WriteString("  " + warningStyle.Render(BloodBrowserInstallURL))
+}
 
-	for _, r := range results {
-		site := truncate(r.Site, colSite)
-		title := truncate(r.Title, colTitle)
-		author := truncate(r.Author, colAuthor)
-		seller := truncate(r.Seller, colSeller)
-		price := fmt.Sprintf("%.2f₺", r.Price)
-		note := truncate(r.LoyaltyNote, colNote)
+// renderSkipped keeps partial coverage visible; "k" reveals the reasons.
+func (m Model) renderSkipped(b *strings.Builder) {
+	if len(m.skipped) == 0 {
+		return
+	}
+	if !m.showSkipped {
+		fmt.Fprintf(b, "%s", warningStyle.Render(fmt.Sprintf("⚠ Kapsam: %d kaynak atlandı (k: nedenleri göster)", len(m.skipped))))
+		return
+	}
+	lines := []string{warningStyle.Render(fmt.Sprintf("⚠ Kapsam: %d kaynak atlandı:", len(m.skipped)))}
+	for _, s := range m.skipped {
+		lines = append(lines, "  "+dimStyle.Render(truncate(s, max(m.width-4, 10))))
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+}
 
-		// Pad title to column width first, then wrap with hyperlink
-		// so the invisible escape codes don't break alignment
-		paddedTitle := padRight(title, colTitle)
-		if r.URL != "" {
-			paddedTitle = hyperlink(r.URL, paddedTitle)
-		}
-
-		var cargo string
-		if r.CargoUnknown {
-			cargo = "?"
-		} else if r.CargoFee == 0 {
-			cargo = "Ücretsiz"
-		} else {
-			cargo = fmt.Sprintf("%.2f₺", r.CargoFee)
-		}
-
-		total := fmt.Sprintf("%.2f₺", r.TotalPrice)
-
-		// Relevance column with color coding
-		rel := fmt.Sprintf("%%%d", int(r.Relevance*100))
-		var relStyled string
-		switch {
-		case r.Relevance >= 0.8:
-			relStyled = priceStyle.Render(fmt.Sprintf("%*s", colRelevance, rel))
-		case r.Relevance >= 0.5:
-			relStyled = warningStyle.Render(fmt.Sprintf("%*s", colRelevance, rel))
+// renderCoverage reports sites that could not be fully covered, while searching and after.
+func (m Model) renderCoverage(b *strings.Builder) {
+	var lines []string
+	for _, site := range m.order {
+		ev := m.status[site]
+		switch ev.Outcome {
+		case scraper.Offers, scraper.ConfirmedEmpty, scraper.NoMatch:
+			if !ev.Complete {
+				lines = append(lines, warningStyle.Render(truncate(fmt.Sprintf("⚠ %s: kapsam tamamlanmadı", site), max(m.width, 20))))
+			}
 		default:
-			relStyled = dimStyle.Render(fmt.Sprintf("%*s", colRelevance, rel))
+			reason := ev.Reason
+			if reason == "" {
+				reason = OutcomeName(ev.Outcome)
+			}
+			lines = append(lines, warningStyle.Render(truncate(fmt.Sprintf("⚠ %s: %s — %s", site, OutcomeName(ev.Outcome), reason), max(m.width, 20))))
 		}
+		if ev.Warning != "" {
+			lines = append(lines, warningStyle.Render(truncate(fmt.Sprintf("⚠ %s: %s", site, ev.Warning), max(m.width, 20))))
+		}
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+}
 
-		if r.FreeCargo || r.CargoFee == 0 {
+func (m Model) renderFilterBar(b *strings.Builder) {
+	if m.filterActive {
+		colLabel := "Tümü"
+		if m.filterColumn >= 0 && m.filterColumn < len(columnNames) {
+			colLabel = columnNames[m.filterColumn]
+		}
+		fmt.Fprintf(b, " 🔍 [%s] %s", colLabel, m.filterInput.View())
+	} else if m.filterInput.Value() != "" {
+		colLabel := "Tümü"
+		if m.filterColumn >= 0 && m.filterColumn < len(columnNames) {
+			colLabel = columnNames[m.filterColumn]
+		}
+		b.WriteString(dimStyle.Render(fmt.Sprintf(" 🔍 [%s] %q  (/ düzenle • esc temizle)", colLabel, m.filterInput.Value())))
+	}
+}
+
+func (m Model) renderSortLine(b *strings.Builder) {
+	if m.sortColumn == -1 || m.sortDirection == 2 || m.sortColumn >= len(columnNames) {
+		return
+	}
+	arrow := "↑"
+	if m.sortDirection == 1 {
+		arrow = "↓"
+	}
+	b.WriteString(dimStyle.Render(fmt.Sprintf(" Sıralama: %s %s", columnNames[m.sortColumn], arrow)))
+}
+
+// renderLeaders shows up to three eligible leaders of the selected group,
+// provisional while the search is still running.
+func (m Model) renderLeaders(b *strings.Builder) {
+	if len(m.leaders) == 0 {
+		return
+	}
+	title := "🏆 En uygun 3"
+	if r := m.selected(); r != nil {
+		if h := groupHeading(*r); h != "" {
+			title += " — " + h
+		}
+	}
+	if m.searching {
+		title += " (geçici)"
+	}
+	lines := []string{titleStyle.Render(title)}
+	rankStyles := []lipgloss.Style{goldStyle, silverStyle, bronzeStyle}
+	rankLabels := []string{"1.", "2.", "3."}
+	for i, ld := range m.leaders {
+		site := truncate(ld.Offer.Site, 18)
+		total := fmtTRY(*ld.Total)
+		titleW := m.width - 11 - len([]rune(site)) - len([]rune(total))
+		if m.width >= 70 && ld.Offer.Seller != "" {
+			titleW -= len([]rune(truncate(ld.Offer.Seller, 12))) + 3
+		}
+		if titleW < 4 {
+			titleW = 4
+		}
+		titleText := padRight(truncate(ld.Offer.Title, titleW), titleW)
+		if link, ok := productLink(ld.Offer.URL); ok {
+			titleText = hyperlink(link, titleText)
+		}
+		card := fmt.Sprintf("  %s %s — %s — %s", rankStyles[i].Render(rankLabels[i]), titleText, dimStyle.Render(site), priceStyle.Render(total))
+		if m.width >= 70 && ld.Offer.Seller != "" {
+			card += " — " + dimStyle.Render(truncate(ld.Offer.Seller, 12))
+		}
+		lines = append(lines, card)
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+}
+
+func (m Model) renderNotice(b *strings.Builder) {
+	if m.notice != "" {
+		b.WriteString(errorStyle.Render(truncate("⚠ "+m.notice, max(m.width, 20))))
+	}
+}
+
+func (m Model) renderDetailsPanel(b *strings.Builder) {
+	r := m.selected()
+	if r == nil || !m.showDetails {
+		return
+	}
+	lines := []string{titleStyle.Render("── Ayrıntı ──")}
+	for _, line := range detailsLines(*r, m.status[r.Offer.Site].Cache) {
+		lines = append(lines, "  "+dimStyle.Render(truncate(line, max(m.width-2, 12))))
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+}
+
+// detailsLines exposes the Turkish evidence for one result.
+func detailsLines(r offer.Result, cache string) []string {
+	o := r.Offer
+	line := func(format string, args ...any) string { return clean(fmt.Sprintf(format, args...)) }
+
+	seller := o.Seller
+	if seller == "" {
+		seller = "belirtilmemiş"
+	}
+	lines := []string{line("Satıcı: %s — %s", o.Site, seller)}
+
+	book := o.Title
+	if o.Author != "" {
+		book += " — " + o.Author
+	}
+	if o.Publisher != "" {
+		book += " (" + o.Publisher
+		if o.Translator != "" {
+			book += ", çev. " + o.Translator
+		}
+		book += ")"
+	}
+	lines = append(lines, line("Kitap: %s", book))
+
+	condition := conditionLabel(o.Condition)
+	if o.RawCondition != "" && o.RawCondition != condition {
+		condition += fmt.Sprintf(" (gördüğü: %q)", o.RawCondition)
+	}
+	lines = append(lines, line("Durum: %s", condition))
+
+	if o.Collectible != "" && o.Collectible != "ordinary" {
+		lines = append(lines, line("Nüsha: %s", collectibleLabel(o.Collectible)))
+	}
+	if format := formatLabel(o); format != "" {
+		lines = append(lines, line("Biçim: %s", format))
+	}
+	lines = append(lines, line("Eşleşme: %s", matchLabel(r.Match)))
+
+	switch {
+	case o.ISBN != "" && o.Evidence["isbn"] != "":
+		lines = append(lines, line("ISBN: %s (kanıt: %s)", o.ISBN, o.Evidence["isbn"]))
+	case o.ISBN != "":
+		lines = append(lines, line("ISBN: %s", o.ISBN))
+	default:
+		lines = append(lines, "ISBN: doğrulanmadı")
+	}
+	if len(o.Evidence) > 0 {
+		keys := make([]string, 0, len(o.Evidence))
+		for k := range o.Evidence {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		lines = append(lines, line("Kanıt alanları: %s", strings.Join(keys, ", ")))
+	}
+
+	state := cacheLabel(cache)
+	if r.Stale {
+		state += " — eski kayıt, fiyat doğrulanmadı"
+	}
+	lines = append(lines, line("Kontrol: %s • %s", o.CheckedAt.Format("02.01.2006 15:04"), state))
+	if o.Dispatch != "" {
+		lines = append(lines, line("Teslim: %s", o.Dispatch))
+	}
+
+	shipping, fees := "doğrulanmadı", "doğrulanmadı"
+	if o.Shipping != nil {
+		shipping = fmtTRY(*o.Shipping)
+		if *o.Shipping == 0 {
+			shipping = "ücretsiz"
+		}
+	}
+	if o.Fees != nil {
+		fees = fmtTRY(*o.Fees)
+	}
+	lines = append(lines, line("Fiyat: %s • Kargo: %s • Ücretler: %s", fmtTRY(o.Price), shipping, fees))
+	if r.Total != nil {
+		lines = append(lines, line("Ödenecek: %s", fmtTRY(*r.Total)))
+	} else {
+		lines = append(lines, "Ödenecek: doğrulanmadı")
+		if r.Reason != "" {
+			lines = append(lines, line("Neden: %s", r.Reason))
+		}
+	}
+
+	for _, ben := range o.Benefits {
+		lines = append(lines, line("İndirim koşulu: %s", benefitText(ben)))
+	}
+	if !r.Eligible && r.Reason != "" {
+		lines = append(lines, line("Dışlanma nedeni: %s", r.Reason))
+	}
+	return lines
+}
+
+func benefitText(b offer.Benefit) string {
+	parts := []string{b.Label}
+	if b.Membership != "" {
+		parts = append(parts, "üyelik: "+b.Membership)
+	}
+	if b.Threshold > 0 {
+		parts = append(parts, fmtTRY(b.Threshold)+" üzeri")
+	}
+	if b.Discount > 0 {
+		parts = append(parts, fmtTRY(b.Discount)+" indirim")
+	}
+	if b.FreeShipping {
+		parts = append(parts, "kargo ücretsiz")
+	}
+	if b.Verified {
+		parts = append(parts, "doğrulandı")
+	} else {
+		parts = append(parts, "doğrulanmadı")
+	}
+	if b.Applied {
+		parts = append(parts, "uygulandı")
+	}
+	if !b.ExpiresAt.IsZero() {
+		parts = append(parts, "süre: "+b.ExpiresAt.Format("02.01.2006"))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func conditionLabel(c string) string {
+	switch c {
+	case "new":
+		return "yeni"
+	case "like-new":
+		return "neredeyse yeni"
+	case "very-good":
+		return "çok iyi"
+	case "good":
+		return "iyi"
+	case "acceptable":
+		return "kabul edilebilir"
+	case "worn":
+		return "yıpranmış"
+	default:
+		return "bilinmiyor"
+	}
+}
+
+func collectibleLabel(c string) string {
+	switch c {
+	case "signed":
+		return "imzalı"
+	case "first-print":
+		return "ilk baskı"
+	case "collectible":
+		return "koleksiyonluk"
+	default:
+		return c
+	}
+}
+
+func formatLabel(o offer.Offer) string {
+	if o.Set {
+		return "takım"
+	}
+	switch o.Format {
+	case "physical":
+		return ""
+	case "set":
+		return "takım"
+	case "ebook":
+		return "e-kitap"
+	case "audio":
+		return "sesli kitap"
+	default:
+		return ""
+	}
+}
+
+func matchLabel(match string) string {
+	switch match {
+	case "exact":
+		return "baskı doğrulandı"
+	case "probable":
+		return "olası eşleşme"
+	case "work":
+		return "aynı eser"
+	case "unverified":
+		return "doğrulanmamış aday"
+	default:
+		return "bilinmiyor"
+	}
+}
+
+// groupHeading names one comparability group in Turkish.
+func groupHeading(r offer.Result) string {
+	var parts []string
+	if c := conditionLabel(r.Offer.Condition); c != "bilinmiyor" || r.Offer.RawCondition == "" {
+		parts = append(parts, c)
+	} else {
+		parts = append(parts, "durumu bilinmiyor")
+	}
+	switch r.Offer.Availability {
+	case "in-stock":
+		parts = append(parts, "stokta")
+	case "orderable":
+		parts = append(parts, "siparişe bağlı")
+	case "":
+	default:
+		parts = append(parts, r.Offer.Availability)
+	}
+	if r.Offer.Collectible != "" && r.Offer.Collectible != "ordinary" {
+		parts = append(parts, collectibleLabel(r.Offer.Collectible))
+	}
+	if f := formatLabel(r.Offer); f != "" {
+		parts = append(parts, f)
+	}
+	if r.Match != "exact" && r.Match != "" {
+		parts = append(parts, matchLabel(r.Match))
+	}
+	return strings.Join(parts, " • ")
+}
+
+// renderRows builds the viewport content and reports the selected row's line.
+func (m Model) renderRows() ([]string, int) {
+	if len(m.visible) == 0 {
+		return []string{"", "  " + m.emptyMessage()}, -1
+	}
+	c := tableCols(m.width)
+	lines := []string{"", tableHeader(c)}
+	selectedLine := -1
+	for i, r := range m.visible {
+		if !m.flat && (i == 0 || r.Group != m.visible[i-1].Group) {
+			lines = append(lines, "", groupHeadingLine(r))
+		}
+		selected := i == m.cursor
+		if selected {
+			selectedLine = len(lines)
+		}
+		lines = append(lines, m.renderRow(r, selected, c))
+	}
+	if s := m.summaryLine(); s != "" {
+		lines = append(lines, "", s)
+	}
+	return lines, selectedLine
+}
+
+func (m Model) emptyMessage() string {
+	if m.rowCount > 0 {
+		return "Filtreye uygun sonuç bulunamadı"
+	}
+	if m.searching {
+		return "Sonuçlar bekleniyor…"
+	}
+	if len(m.skipped) > 0 || len(m.order) < m.total {
+		return "Kapsam eksik: tüm kaynaklar doğrulanamadı"
+	}
+	for _, site := range m.order {
+		if !m.status[site].Complete {
+			return "Kapsam eksik: tüm kaynaklar doğrulanamadı"
+		}
+	}
+	return "Arama ölçütlerine uyan teklif bulunamadı"
+}
+
+func (m Model) summaryLine() string {
+	var parts []string
+	if m.rowCount > 0 && len(m.visible) < m.rowCount {
+		parts = append(parts, fmt.Sprintf("%d/%d sonuç gösteriliyor", len(m.visible), m.rowCount))
+	}
+	stale := 0
+	for _, r := range m.visible {
+		if r.Stale {
+			stale++
+		}
+	}
+	if stale > 0 {
+		parts = append(parts, fmt.Sprintf("%d eski kayıt sıralamaya girmez", stale))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return dimStyle.Render("  " + strings.Join(parts, " • "))
+}
+
+func groupHeadingLine(r offer.Result) string {
+	style := usedSectionStyle
+	if r.Offer.Condition == "new" {
+		style = newSectionStyle
+	}
+	return style.Render("━━━ " + groupHeading(r) + " ━━━")
+}
+
+func tableHeader(c cols) string {
+	parts := []string{padRight("Site", c.site), padRight("Başlık", c.title)}
+	if c.hasAuthor {
+		parts = append(parts, padRight("Yazar", c.author))
+	}
+	if c.hasSeller {
+		parts = append(parts, padRight("Satıcı", c.seller))
+	}
+	parts = append(parts, padLeft("Fiyat", c.price))
+	if c.hasCargo {
+		parts = append(parts, padLeft("Kargo", c.cargo))
+	}
+	parts = append(parts, padLeft("Toplam", c.total))
+	if c.hasRel {
+		parts = append(parts, padLeft("Alaka", c.rel))
+	}
+	if c.hasNote {
+		parts = append(parts, padRight("Not", c.note))
+	}
+	return headerStyle.Render("  " + strings.Join(parts, " "))
+}
+
+func (m Model) renderRow(r offer.Result, selected bool, c cols) string {
+	o := r.Offer
+	marker := "  "
+	if selected {
+		marker = "▸ "
+	}
+
+	title := padRight(truncate(o.Title, c.title), c.title)
+	if link, ok := productLink(o.URL); ok {
+		title = hyperlink(link, title)
+	}
+	parts := []string{padRight(truncate(o.Site, c.site), c.site), title}
+	if c.hasAuthor {
+		parts = append(parts, padRight(truncate(o.Author, c.author), c.author))
+	}
+	if c.hasSeller {
+		seller := o.Seller
+		if seller == "" {
+			seller = "—"
+		}
+		parts = append(parts, padRight(truncate(seller, c.seller), c.seller))
+	}
+	parts = append(parts, padLeft(fmtTRY(o.Price), c.price))
+	if c.hasCargo {
+		cargo := "?"
+		if o.Shipping != nil {
+			if *o.Shipping == 0 {
+				cargo = "Ücretsiz"
+			} else {
+				cargo = fmtTRY(*o.Shipping)
+			}
+		}
+		cargo = padLeft(cargo, c.cargo)
+		if o.Shipping != nil && *o.Shipping == 0 {
 			cargo = freeCargoStyle.Render(cargo)
 		}
-
-		// Build line manually — use paddedTitle (with hyperlink) instead of %-*s for title
-		line := fmt.Sprintf("  %-*s %s %-*s %-*s %*s %*s %*s %s %-*s",
-			colSite, site,
-			paddedTitle,
-			colAuthor, author,
-			colSeller, seller,
-			colPrice, price,
-			colCargo, cargo,
-			colTotal, total,
-			relStyled,
-			colNote, note,
-		)
-		b.WriteString(line)
-		b.WriteString("\n")
+		parts = append(parts, cargo)
 	}
+
+	total := "?"
+	if r.Total != nil {
+		total = fmtTRY(*r.Total)
+	}
+	total = padLeft(total, c.total)
+	switch {
+	case r.Stale:
+		total = dimStyle.Render(total)
+	case r.Eligible:
+		total = priceStyle.Render(total)
+	default:
+		total = errorStyle.Render(total)
+	}
+	parts = append(parts, total)
+
+	if c.hasRel {
+		rel := fmt.Sprintf("%%%d", int(r.Relevance*100))
+		styled := padLeft(rel, c.rel)
+		switch {
+		case r.Relevance >= 0.8:
+			styled = priceStyle.Render(styled)
+		case r.Relevance >= 0.5:
+			styled = warningStyle.Render(styled)
+		default:
+			styled = dimStyle.Render(styled)
+		}
+		parts = append(parts, styled)
+	}
+	if c.hasNote {
+		note := r.Reason
+		if r.Stale {
+			note = "eski kayıt"
+		}
+		parts = append(parts, padRight(truncate(note, c.note), c.note))
+	}
+
+	line := marker + strings.Join(parts, " ")
+	if r.Stale {
+		return dimStyle.Render(line)
+	}
+	return line
 }
 
 // hyperlink wraps text in an OSC 8 terminal hyperlink escape sequence.
-// Supported by iTerm2, Ghostty, Windows Terminal, GNOME Terminal, etc.
-// Terminals that don't support it will simply display the text without the link.
 func hyperlink(url, text string) string {
 	return fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, text)
 }
 
-// padRight pads a string with spaces to the given width (by visible rune count).
-func padRight(s string, width int) string {
-	runes := []rune(s)
-	if len(runes) >= width {
-		return s
+// fmtTRY renders a kuruş amount as a Turkish lira string.
+func fmtTRY(kurus int64) string {
+	sign := ""
+	if kurus < 0 {
+		sign = "-"
+		kurus = -kurus
 	}
-	return s + strings.Repeat(" ", width-len(runes))
+	return fmt.Sprintf("%s%d,%02d₺", sign, kurus/100, kurus%100)
 }
 
-// truncate shortens a string to maxLen, adding "…" if truncated.
+// clean is applied again here so every rendered cell is free of control sequences.
 func truncate(s string, maxLen int) string {
+	s = clean(s)
 	if maxLen <= 0 {
 		return ""
 	}
@@ -354,31 +736,43 @@ func truncate(s string, maxLen int) string {
 	if len(runes) <= maxLen {
 		return s
 	}
-	if maxLen <= 1 {
+	if maxLen == 1 {
 		return "…"
 	}
 	return string(runes[:maxLen-1]) + "…"
 }
 
-// countSites counts the number of distinct sites in results.
-func countSites(results []scraper.BookResult) int {
-	sites := make(map[string]bool)
-	for _, r := range results {
-		sites[r.Site] = true
+func padRight(s string, width int) string {
+	s = clean(s)
+	runes := []rune(s)
+	if len(runes) >= width {
+		return s
 	}
-	return len(sites)
+	return s + strings.Repeat(" ", width-len(runes))
 }
 
-// renderWithScrollbar appends a scrollbar track to the right side of each
-// viewport line. The thumb position and size reflect the current scroll state.
+func padLeft(s string, width int) string {
+	s = clean(s)
+	runes := []rune(s)
+	if len(runes) >= width {
+		return s
+	}
+	return strings.Repeat(" ", width-len(runes)) + s
+}
+
+func countLines(s string) int {
+	if s == "" {
+		return 0
+	}
+	return strings.Count(s, "\n") + 1
+}
+
+// renderWithScrollbar appends a scrollbar track to the right side of each viewport line.
 func renderWithScrollbar(lines []string, viewportHeight int, scrollPercent float64) string {
-	// Calculate thumb size — proportional to how much of the content is visible
 	thumbSize := viewportHeight
 	if viewportHeight > 0 && len(lines) > 0 {
 		thumbSize = max(1, (viewportHeight*viewportHeight)/max(len(lines), viewportHeight))
 	}
-
-	// Calculate thumb start position
 	trackSpace := viewportHeight - thumbSize
 	thumbStart := int(float64(trackSpace) * scrollPercent)
 
@@ -388,14 +782,11 @@ func renderWithScrollbar(lines []string, viewportHeight int, scrollPercent float
 			break
 		}
 		b.WriteString(line)
-
-		// Append scrollbar character
 		if i >= thumbStart && i < thumbStart+thumbSize {
 			b.WriteString(scrollThumbStyle.Render(" ┃"))
 		} else {
 			b.WriteString(scrollTrackStyle.Render(" │"))
 		}
-
 		if i < viewportHeight-1 {
 			b.WriteString("\n")
 		}
@@ -410,76 +801,15 @@ func max(a, b int) int {
 	return b
 }
 
-// renderFilteredResultsContent builds viewport content from pre-filtered/sorted results.
-func renderFilteredResultsContent(results []scraper.BookResult, fullResults engine.SearchResult, grouped bool, elapsed time.Duration) string {
-	var b strings.Builder
-
-	totalResults := len(fullResults.Results)
-	filteredCount := len(results)
-	siteCount := countSites(results)
-
-	if filteredCount == 0 && totalResults > 0 {
-		b.WriteString("\n")
-		b.WriteString(warningStyle.Render("  Filtreye uygun sonuç bulunamadı"))
-		b.WriteString("\n")
-	} else if filteredCount == 0 {
-		b.WriteString("\n")
-		b.WriteString(warningStyle.Render("  Sonuç bulunamadı"))
-		b.WriteString("\n")
-	} else if grouped {
-		used, new_ := engine.GroupByCategory(results)
-		if len(used) > 0 {
-			b.WriteString("\n")
-			b.WriteString(usedSectionStyle.Render("━━━ İKİNCİ EL KİTAPLAR ━━━"))
-			b.WriteString("\n")
-			renderTable(&b, used)
-		}
-		if len(new_) > 0 {
-			b.WriteString("\n")
-			b.WriteString(newSectionStyle.Render("━━━ YENİ KİTAPLAR ━━━"))
-			b.WriteString("\n")
-			renderTable(&b, new_)
-		}
-	} else {
-		b.WriteString("\n")
-		renderTable(&b, results)
-	}
-
-	// Errors
-	if len(fullResults.Errors) > 0 {
-		b.WriteString("\n")
-		for _, e := range fullResults.Errors {
-			fmt.Fprintf(&b, "  %s %s: %s\n",
-				errorStyle.Render("⚠"),
-				warningStyle.Render(e.Site),
-				errorStyle.Render(e.Err.Error()),
-			)
-		}
-	}
-
-	// Summary
-	b.WriteString("\n")
-	if filteredCount < totalResults {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  %d sitede %d/%d sonuç gösteriliyor (%.1fs)",
-			siteCount, filteredCount, totalResults, elapsed.Seconds())))
-	} else {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  %d sitede %d sonuç bulundu (%.1fs)",
-			siteCount, totalResults, elapsed.Seconds())))
-	}
-	b.WriteString("\n")
-
-	return b.String()
-}
-
 // applyFilter returns results matching the filter text.
-// column == -1 matches across all string fields; 0-6 matches specific column.
-func applyFilter(results []scraper.BookResult, text string, column int) []scraper.BookResult {
+// column == -1 matches across all fields; 0-7 matches a specific column.
+func applyFilter(rows []offer.Result, text string, column int) []offer.Result {
 	if text == "" {
-		return results
+		return rows
 	}
 	text = strings.ToLower(text)
-	var filtered []scraper.BookResult
-	for _, r := range results {
+	filtered := make([]offer.Result, 0, len(rows))
+	for _, r := range rows {
 		if matchesFilter(r, text, column) {
 			filtered = append(filtered, r)
 		}
@@ -487,66 +817,101 @@ func applyFilter(results []scraper.BookResult, text string, column int) []scrape
 	return filtered
 }
 
-func matchesFilter(r scraper.BookResult, text string, column int) bool {
-	match := func(s string) bool {
-		return strings.Contains(strings.ToLower(s), text)
-	}
+func matchesFilter(r offer.Result, text string, column int) bool {
+	o := r.Offer
+	match := func(s string) bool { return strings.Contains(strings.ToLower(s), text) }
 	switch column {
 	case colIdxSite:
-		return match(r.Site)
+		return match(o.Site)
 	case colIdxTitle:
-		return match(r.Title)
+		return match(o.Title)
 	case colIdxAuthor:
-		return match(r.Author)
+		return match(o.Author)
 	case colIdxSeller:
-		return match(r.Seller)
+		return match(o.Seller)
 	case colIdxPrice:
-		return match(fmt.Sprintf("%.2f", r.Price))
+		return match(fmtTRY(o.Price))
 	case colIdxCargo:
-		return match(fmt.Sprintf("%.2f", r.CargoFee))
+		if o.Shipping == nil {
+			return match("?")
+		}
+		return match(fmtTRY(*o.Shipping))
 	case colIdxTotal:
-		return match(fmt.Sprintf("%.2f", r.TotalPrice))
+		if r.Total == nil {
+			return match("?")
+		}
+		return match(fmtTRY(*r.Total))
 	case colIdxRelevance:
-		return match(fmt.Sprintf("%d", int(r.Relevance*100)))
-	default: // -1 = all columns
-		return match(r.Site) || match(r.Title) || match(r.Author) ||
-			match(r.Seller) || match(r.LoyaltyNote)
+		return match(strconv.Itoa(int(r.Relevance * 100)))
+	default:
+		return match(o.Site) || match(o.Title) || match(o.Author) || match(o.Seller) || match(r.Reason)
 	}
 }
 
-// applySort returns a sorted copy of results. Does not modify the input slice.
-func applySort(results []scraper.BookResult, column int, direction int) []scraper.BookResult {
-	if direction == 2 || column == -1 {
-		return results // default engine sort
+// applySort returns a sorted copy; the input order (ranking) is preserved for ties.
+func applySort(rows []offer.Result, column, direction int) []offer.Result {
+	if direction == 2 || column == -1 || len(rows) < 2 {
+		return rows
 	}
-	sorted := make([]scraper.BookResult, len(results))
-	copy(sorted, results)
-	sort.Slice(sorted, func(i, j int) bool {
-		var cmp int
-		switch column {
-		case colIdxSite:
-			cmp = strings.Compare(strings.ToLower(sorted[i].Site), strings.ToLower(sorted[j].Site))
-		case colIdxTitle:
-			cmp = strings.Compare(strings.ToLower(sorted[i].Title), strings.ToLower(sorted[j].Title))
-		case colIdxAuthor:
-			cmp = strings.Compare(strings.ToLower(sorted[i].Author), strings.ToLower(sorted[j].Author))
-		case colIdxSeller:
-			cmp = strings.Compare(strings.ToLower(sorted[i].Seller), strings.ToLower(sorted[j].Seller))
-		case colIdxPrice:
-			cmp = compareFloat(sorted[i].Price, sorted[j].Price)
-		case colIdxCargo:
-			cmp = compareFloat(sorted[i].CargoFee, sorted[j].CargoFee)
-		case colIdxTotal:
-			cmp = compareFloat(sorted[i].TotalPrice, sorted[j].TotalPrice)
-		case colIdxRelevance:
-			cmp = compareFloat(sorted[i].Relevance, sorted[j].Relevance)
-		}
-		if direction == 1 { // descending
+	sorted := make([]offer.Result, len(rows))
+	copy(sorted, rows)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		cmp := compareResults(sorted[i], sorted[j], column)
+		if direction == 1 {
 			cmp = -cmp
 		}
 		return cmp < 0
 	})
 	return sorted
+}
+
+func compareResults(a, b offer.Result, column int) int {
+	switch column {
+	case colIdxSite:
+		return strings.Compare(strings.ToLower(a.Offer.Site), strings.ToLower(b.Offer.Site))
+	case colIdxTitle:
+		return strings.Compare(strings.ToLower(a.Offer.Title), strings.ToLower(b.Offer.Title))
+	case colIdxAuthor:
+		return strings.Compare(strings.ToLower(a.Offer.Author), strings.ToLower(b.Offer.Author))
+	case colIdxSeller:
+		return strings.Compare(strings.ToLower(a.Offer.Seller), strings.ToLower(b.Offer.Seller))
+	case colIdxPrice:
+		return compareInt64(a.Offer.Price, b.Offer.Price)
+	case colIdxCargo:
+		x, y := int64(^uint64(0)>>1), int64(^uint64(0)>>1) // unknown cargo sorts last
+		if a.Offer.Shipping != nil {
+			x = *a.Offer.Shipping
+		}
+		if b.Offer.Shipping != nil {
+			y = *b.Offer.Shipping
+		}
+		return compareInt64(x, y)
+	case colIdxTotal:
+		if a.Total == nil || b.Total == nil {
+			switch {
+			case a.Total != nil:
+				return -1
+			case b.Total != nil:
+				return 1
+			default:
+				return 0
+			}
+		}
+		return compareInt64(*a.Total, *b.Total)
+	case colIdxRelevance:
+		return compareFloat(a.Relevance, b.Relevance)
+	}
+	return 0
+}
+
+func compareInt64(a, b int64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 func compareFloat(a, b float64) int {

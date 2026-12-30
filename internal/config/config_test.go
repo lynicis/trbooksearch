@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -187,6 +189,108 @@ func TestConfigUnmarshalFromRawYAML(t *testing.T) {
 	}
 }
 
+func TestRouteSettings(t *testing.T) {
+	const secret = "http://test-user:test-password@proxy.invalid:8080"
+	t.Setenv("TEST_GLOBAL_PROXY", secret)
+	t.Setenv("TEST_SITE_PROXY", secret)
+
+	type routeCase struct {
+		site    string
+		want    Route
+		wantErr bool
+	}
+	tests := []struct {
+		name   string
+		yaml   string
+		routes []routeCase
+	}{
+		{
+			name: "enabled global proxy with site overrides",
+			yaml: `proxy:
+  enabled: true
+  url_env: TEST_GLOBAL_PROXY
+sites:
+  direct.example:
+    proxy: disabled
+  required.example:
+    proxy: required
+  custom.example:
+    url_env: TEST_SITE_PROXY
+  bad-mode.example:
+    proxy: ` + secret + `
+  bad-name.example:
+    proxy: required
+    url_env: ` + secret + `
+  bad-leading-digit.example:
+    url_env: 9PROXY
+`,
+			routes: []routeCase{
+				{site: "direct.example", want: Route{Mode: "disabled"}},
+				{site: "required.example", want: Route{Mode: "required", URLEnv: "TEST_GLOBAL_PROXY"}},
+				{site: "custom.example", want: Route{Mode: "optional", URLEnv: "TEST_SITE_PROXY"}},
+				{site: "bad-mode.example", wantErr: true},
+				{site: "bad-name.example", wantErr: true},
+				{site: "bad-leading-digit.example", wantErr: true},
+				{site: "other.example", want: Route{Mode: "optional", URLEnv: "TEST_GLOBAL_PROXY"}},
+			},
+		},
+		{
+			name: "disabled global proxy with site overrides",
+			yaml: `proxy:
+  enabled: false
+sites:
+  required.example:
+    proxy: required
+    url_env: TEST_SITE_PROXY
+  optional.example:
+    proxy: optional
+    url_env: TEST_SITE_PROXY
+  missing.example:
+    proxy: required
+`,
+			routes: []routeCase{
+				{site: "required.example", want: Route{Mode: "required", URLEnv: "TEST_SITE_PROXY"}},
+				{site: "optional.example", want: Route{Mode: "optional", URLEnv: "TEST_SITE_PROXY"}},
+				{site: "missing.example", wantErr: true},
+				{site: "other.example", want: Route{Mode: "disabled"}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, appName)
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(tt.yaml), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadFrom(tmp)
+			if err != nil {
+				t.Fatalf("loadFrom: %v", err)
+			}
+			for _, r := range tt.routes {
+				t.Run(r.site, func(t *testing.T) {
+					got, err := cfg.Route(r.site)
+					if r.wantErr {
+						if err == nil {
+							t.Fatal("expected site configuration error")
+						}
+						if strings.Contains(err.Error(), "test-password") {
+							t.Fatal("route error exposes proxy credentials")
+						}
+						return
+					}
+					if err != nil || got != r.want {
+						t.Errorf("Route() = %+v, %v; want %+v, nil", got, err, r.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 // Tests for loadFrom and saveTo (internal helpers that accept a config dir).
 
 func TestLoadFrom_NoConfigDirReturnsEmptyConfig(t *testing.T) {
@@ -195,8 +299,8 @@ func TestLoadFrom_NoConfigDirReturnsEmptyConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadFrom: %v", err)
 	}
-	if cfg != (Config{}) {
-		t.Errorf("cfg = %+v, want zero Config", cfg)
+	if !reflect.DeepEqual(cfg, Config{}) {
+		t.Error("missing config directory should give a zero Config")
 	}
 }
 
@@ -258,6 +362,12 @@ func TestLoadFrom_DefaultAPIURL(t *testing.T) {
 	if cfg.Firecrawl.APIURL != "https://api.firecrawl.dev" {
 		t.Errorf("APIURL = %q, want default", cfg.Firecrawl.APIURL)
 	}
+	if cfg.Firecrawl.APIKey != "k" {
+		t.Error("legacy Firecrawl key did not load")
+	}
+	if got, err := cfg.Route("example.com"); err != nil || got != (Route{Mode: "disabled"}) {
+		t.Errorf("legacy config Route() = %+v, %v; want direct routing", got, err)
+	}
 }
 
 func TestLoadFrom_CorruptYAML(t *testing.T) {
@@ -274,6 +384,26 @@ func TestLoadFrom_CorruptYAML(t *testing.T) {
 	_, err := loadFrom(tmpDir)
 	if err == nil {
 		t.Fatal("expected error for corrupt YAML, got nil")
+	}
+}
+
+func TestLoadFrom_MalformedYAMLDoesNotExposeSecret(t *testing.T) {
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, appName)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "fake-secret"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("firecrawl: "+secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := loadFrom(tmp)
+	if err == nil {
+		t.Fatal("expected configuration parsing error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Error("configuration error exposes a YAML value")
 	}
 }
 
@@ -458,17 +588,6 @@ func TestSaveTo_EmptyConfig(t *testing.T) {
 	// Empty URL should get default on load
 	if loaded.Firecrawl.APIURL != "https://api.firecrawl.dev" {
 		t.Errorf("APIURL = %q, want default", loaded.Firecrawl.APIURL)
-	}
-}
-
-// Tests for the public Load/Save that go through os.UserConfigDir().
-// These don't write to the real config since we just verify they don't crash.
-func TestLoad_DoesNotCrash(t *testing.T) {
-	// Load from the real config directory - should either work or return zero config
-	_, err := Load()
-	if err != nil {
-		// This can fail if the config file is corrupt, which is fine for unit tests
-		t.Logf("Load returned error (may be expected): %v", err)
 	}
 }
 

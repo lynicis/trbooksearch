@@ -1,152 +1,63 @@
 package sites
 
 import (
-	"context"
-	"fmt"
-	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/lynicis/trbooksearch/internal/offer"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
-type Idefix struct {
-	limit     int
-	firecrawl *scraper.FirecrawlClient
+const idefixDomain = "idefix.com"
+
+var idefixProductPath = regexp.MustCompile(`^/[^/]+-p-[0-9]+/?$`)
+
+func NewIdefix() scraper.Adapter {
+	return bookstoreAdapter{
+		domain: idefixDomain, search: "https://www.idefix.com/arama?q={query}&kategori=3307",
+		wait: "div.justify-self-start", empty: "Aramanıza uygun ürün bulunamadı.|Aramanıza uygun ürün bulunamadı",
+		parse: idefixSearch,
+	}
 }
 
-func NewIdefix(limit int) *Idefix {
-	return &Idefix{limit: limit}
-}
-
-func (ix *Idefix) Name() string                                 { return "idefix.com" }
-func (ix *Idefix) SiteCategory() scraper.Category               { return scraper.NewBook }
-func (ix *Idefix) SetFirecrawl(client *scraper.FirecrawlClient) { ix.firecrawl = client }
-
-func (ix *Idefix) Search(ctx context.Context, query string, searchType scraper.SearchType) ([]scraper.BookResult, error) {
-	// Filter by category 3307 (Kitap/Books) to avoid non-book results
-	searchURL := fmt.Sprintf(
-		"https://www.idefix.com/arama?q=%s&kategori=3307",
-		url.QueryEscape(query),
-	)
-
-	var pageHTML string
-	var err error
-	if ix.firecrawl != nil {
-		pageHTML, err = ix.firecrawl.FetchHTMLWithOptions(ctx, searchURL, scraper.FetchOptions{
-			WaitFor: 5000,
-			Timeout: 120000,
-			Proxy:   "auto",
-			Retries: 1,
-		})
-	} else {
-		pageHTML, err = scraper.FetchPageWithWait(ctx, searchURL, "div.justify-self-start")
-	}
-	if err != nil {
-		return nil, fmt.Errorf("idefix: %w", err)
-	}
-	if pageHTML == "" {
-		return nil, nil
-	}
-
-	doc, err := goquery.NewDocumentFromReader(strings.NewReader(pageHTML))
-	if err != nil {
-		return nil, fmt.Errorf("idefix: parsing HTML: %w", err)
-	}
-
-	var results []scraper.BookResult
-	productCount := 0
-	cargoFee := 24.99
-
-	// Each product card is wrapped in div.justify-self-start within the grid section
-	doc.Find("div.justify-self-start").Each(func(i int, s *goquery.Selection) {
-		if productCount >= ix.limit {
-			return
+func idefixSearch(doc *goquery.Document) bookstoreRows {
+	var rows bookstoreRows
+	for _, s := range doc.Find("div.justify-self-start").EachIter() {
+		link := bookstoreProductLink(s.Find("a[href]"), idefixDomain, idefixProductPath)
+		if link == "" || !bookstoreVisible(s) {
+			continue
 		}
-
-		// Publisher from first span in h3 (font-semibold)
-		publisher := strings.TrimSpace(s.Find("h3 span.font-semibold").First().Text())
-
-		// Title from second span in h3 (font-medium)
-		// The title typically includes publisher name suffix like "Dune - İthaki Yayınları"
-		fullTitle := strings.TrimSpace(s.Find("h3 span.font-medium").First().Text())
-		title := fullTitle
-		// Remove publisher suffix if present (e.g., "Dune - İthaki Yayınları" -> "Dune")
-		if publisher != "" && strings.HasSuffix(title, " - "+publisher) {
+		rows.seen++
+		publisher := bookstoreText(s, "h3 span.font-semibold")
+		title := bookstoreText(s, "h3 span.font-medium")
+		if publisher != "" {
 			title = strings.TrimSuffix(title, " - "+publisher)
 		}
-
-		// Price: prefer the "Sepette" (cart) price, which is the lowest
-		// Cart price: span.text-secondary-500
-		var price float64
-		cartPriceText := strings.TrimSpace(s.Find("span.text-secondary-500").First().Text())
-		if cartPriceText != "" {
-			// Remove "Sepette" prefix
-			cartPriceText = strings.ReplaceAll(cartPriceText, "Sepette", "")
-			price = scraper.ParsePrice(cartPriceText)
-		}
-
-		// Fallback: try the list price
-		if price <= 0 {
-			listPriceEl := s.Find("div.min-h-\\[1\\.25rem\\] > span").First()
-			price = scraper.ParsePrice(listPriceEl.Text())
-		}
-
-		// Product URL from the first <a> tag in the card
-		productURL := ""
-		s.Find("a[href]").Each(func(j int, a *goquery.Selection) {
-			if productURL != "" {
-				return
+		card := offer.Offer{Site: idefixDomain, URL: link, Title: title, Publisher: publisher}
+		var cartPrice string
+		for _, label := range s.Find("span.text-secondary-500").EachIter() {
+			if !bookstoreVisible(label) {
+				continue
 			}
-			if href, exists := a.Attr("href"); exists {
-				href = strings.TrimSpace(href)
-				if strings.Contains(href, "-p-") {
-					if !strings.HasPrefix(href, "http") {
-						href = "https://www.idefix.com" + href
-					}
-					// Remove fragment like #sortId=...
-					if idx := strings.Index(href, "#"); idx != -1 {
-						href = href[:idx]
-					}
-					productURL = href
+			if text, ok := strings.CutPrefix(strings.TrimSpace(label.Text()), "Sepette "); ok {
+				if amount, err := offer.ParseTRY(text); err == nil && amount > 0 {
+					cartPrice = text
+					break
 				}
 			}
-		})
-
-		if title == "" || price <= 0 {
-			return
 		}
-
-		results = append(results, scraper.BookResult{
-			Title:      title,
-			Author:     "", // Author not available on listing page
-			Publisher:  publisher,
-			Price:      price,
-			CargoFee:   cargoFee,
-			TotalPrice: price + cargoFee,
-			Condition:  scraper.NewBook.String(),
-			Site:       "idefix.com",
-			URL:        productURL,
-			Category:   scraper.NewBook,
-		})
-
-		results = append(results, scraper.BookResult{
-			Title:       title,
-			Author:      "", // Author not available on listing page
-			Publisher:   publisher,
-			Price:       price,
-			CargoFee:    0,
-			TotalPrice:  price,
-			FreeCargo:   true,
-			LoyaltyNote: "200 TL üzeri siparişlerde ücretsiz kargo",
-			Condition:   scraper.NewBook.String(),
-			Site:        "idefix.com",
-			URL:         productURL,
-			Category:    scraper.NewBook,
-		})
-		productCount++
-	})
-
-	return results, nil
+		price := cartPrice
+		if price == "" {
+			price = bookstorePrice(s.Find(`div[class~="min-h-[1.25rem]"] > span`))
+		}
+		if o, ok := bookstoreCard(card, s, price); ok {
+			if cartPrice != "" {
+				bookstoreRecord(&o, "price", "Sepette "+cartPrice)
+			}
+			rows.offers = append(rows.offers, o)
+		}
+	}
+	return rows
 }

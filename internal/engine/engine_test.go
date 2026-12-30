@@ -3,573 +3,199 @@ package engine
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/lynicis/trbooksearch/internal/cache"
+	"github.com/lynicis/trbooksearch/internal/offer"
 	"github.com/lynicis/trbooksearch/internal/scraper"
 )
 
-func optsNoFilter(query string, searchType scraper.SearchType) SearchOptions {
-	return SearchOptions{
-		Query:        query,
-		SearchType:   searchType,
-		MinRelevance: 0, // disable filtering for legacy tests
-	}
+type fixtureAdapter struct {
+	source scraper.Source
+	find   func(context.Context, offer.Query, scraper.FetchFunc) (offer.Batch, error)
 }
 
-type mockScraper struct {
-	name     string
-	category scraper.Category
-	results  []scraper.BookResult
-	err      error
-	delay    time.Duration
-	fc       *scraper.FirecrawlClient
+func (f fixtureAdapter) Source() scraper.Source { return f.source }
+func (f fixtureAdapter) Find(ctx context.Context, q offer.Query, fetch scraper.FetchFunc) (offer.Batch, error) {
+	return f.find(ctx, q, fetch)
+}
+func fixtureSource(site string) scraper.Source {
+	return scraper.Source{Domain: site, Hosts: []string{site}, Permitted: true, Implemented: true, HTTP: true, Support: scraper.Partial, Evidence: "controlled test", CheckedAt: time.Now()}
+}
+func dune(site string, checked time.Time) offer.Batch {
+	zero := int64(0)
+	return offer.Batch{CheckedAt: checked, Complete: true, Offers: []offer.Offer{{Site: site, URL: "https://" + site + "/dune", ListingID: "dune", Title: "Dune", Author: "Frank Herbert", Publisher: "İthaki", ISBN: "9786053754794", Format: "physical", Condition: "new", Collectible: "ordinary", Availability: "in-stock", Price: 51600, Shipping: &zero, Fees: &zero, CheckedAt: checked, Evidence: map[string]string{"isbn": "isbn"}}}}
 }
 
-func (m *mockScraper) Name() string                                 { return m.name }
-func (m *mockScraper) SiteCategory() scraper.Category               { return m.category }
-func (m *mockScraper) SetFirecrawl(client *scraper.FirecrawlClient) { m.fc = client }
-func (m *mockScraper) Search(_ context.Context, _ string, _ scraper.SearchType) ([]scraper.BookResult, error) {
-	if m.delay > 0 {
-		time.Sleep(m.delay)
-	}
-	return m.results, m.err
-}
-
-func TestNewEngine(t *testing.T) {
-	s1 := &mockScraper{name: "site-a"}
-	s2 := &mockScraper{name: "site-b"}
-
-	e := NewEngine(nil, s1, s2)
-	if e == nil {
-		t.Fatal("expected non-nil engine")
-	}
-	if len(e.scrapers) != 2 {
-		t.Fatalf("expected 2 scrapers, got %d", len(e.scrapers))
-	}
-	if e.scrapers[0].Name() != "site-a" {
-		t.Errorf("expected first scraper name %q, got %q", "site-a", e.scrapers[0].Name())
-	}
-	if e.scrapers[1].Name() != "site-b" {
-		t.Errorf("expected second scraper name %q, got %q", "site-b", e.scrapers[1].Name())
-	}
-	if e.firecrawl != nil {
-		t.Error("expected nil firecrawl")
-	}
-}
-
-func TestNewEngine_WithFirecrawl(t *testing.T) {
-	fc := scraper.NewFirecrawlClient("key", "http://localhost")
-	e := NewEngine(fc)
-	if e.firecrawl == nil {
-		t.Fatal("expected non-nil firecrawl")
-	}
-	if len(e.scrapers) != 0 {
-		t.Fatalf("expected 0 scrapers, got %d", len(e.scrapers))
-	}
-}
-
-func TestEngine_Scrapers(t *testing.T) {
-	s1 := &mockScraper{name: "alpha"}
-	s2 := &mockScraper{name: "beta"}
-	s3 := &mockScraper{name: "gamma"}
-
-	e := NewEngine(nil, s1, s2, s3)
-	got := e.Scrapers()
-
-	if len(got) != 3 {
-		t.Fatalf("expected 3 scrapers, got %d", len(got))
-	}
-
-	expected := []string{"alpha", "beta", "gamma"}
-	for i, name := range expected {
-		if got[i].Name() != name {
-			t.Errorf("scraper[%d]: expected %q, got %q", i, name, got[i].Name())
+func TestStreamingSearch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	joined := make(chan struct{})
+	release := make(chan struct{})
+	start := time.Now()
+	slow := fixtureAdapter{fixtureSource("slow.example"), func(ctx context.Context, _ offer.Query, _ scraper.FetchFunc) (offer.Batch, error) {
+		defer close(joined)
+		if deadline, ok := ctx.Deadline(); !ok || deadline.After(start.Add(21*time.Second)) {
+			t.Error("site lacks dispatch deadline")
 		}
+		close(started)
+		<-ctx.Done()
+		return offer.Batch{}, ctx.Err()
+	}}
+	fast := fixtureAdapter{fixtureSource("fast.example"), func(ctx context.Context, q offer.Query, f scraper.FetchFunc) (offer.Batch, error) {
+		<-started
+		return dune("fast.example", time.Now()), nil
+	}}
+	failed := fixtureAdapter{fixtureSource("bad.example"), func(ctx context.Context, q offer.Query, f scraper.FetchFunc) (offer.Batch, error) {
+		<-release
+		return offer.Batch{}, &scraper.FetchError{Outcome: scraper.LayoutChanged, Err: errors.New("secret")}
+	}}
+	stream := New([]scraper.Adapter{slow, failed, fast}, nil, nil, offer.Buyer{}).Search(ctx, offer.Query{Text: "Dune", Limit: 5})
+	first := <-stream
+	close(release)
+	if first.Site != "fast.example" || len(first.Results) != 1 || first.Outcome != scraper.Offers {
+		t.Errorf("early event: %+v", first)
+	}
+	if bad := <-stream; bad.Outcome != scraper.LayoutChanged || bad.Complete || strings.Contains(bad.Reason, "secret") {
+		t.Errorf("failure: %+v", bad)
+	}
+	cancel()
+	for range stream {
+	}
+	select {
+	case <-joined:
+	default:
+		t.Fatal("producer closed before joining workers")
 	}
 }
 
-func TestEngine_Scrapers_Empty(t *testing.T) {
-	e := NewEngine(nil)
-	got := e.Scrapers()
-	if len(got) != 0 {
-		t.Fatalf("expected 0 scrapers, got %d", len(got))
+func TestRefreshAndEligibility(t *testing.T) {
+	store, err := cache.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	ctx := t.Context()
+	q := offer.Query{Text: "Dune", Limit: 5, Format: "physical"}
+	site := "test.example"
+	key := cache.Key{Site: site, Query: q}
+	var calls atomic.Int32
+	adapter := fixtureAdapter{fixtureSource(site), func(ctx context.Context, q offer.Query, f scraper.FetchFunc) (offer.Batch, error) {
+		calls.Add(1)
+		return offer.Batch{}, &scraper.FetchError{Outcome: scraper.Timeout}
+	}}
+	run := func() Event { return <-New([]scraper.Adapter{adapter}, nil, store, offer.Buyer{}).Search(ctx, q) }
+	if err := store.Put(ctx, key, dune(site, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	adapter.source.Permitted = false
+	if e := run(); e.Outcome != scraper.Denied || len(e.Results) != 0 || calls.Load() != 0 {
+		t.Fatalf("policy leak %+v", e)
+	}
+	adapter.source.Permitted = true
+	if e := run(); len(e.Results) != 1 || e.Cache != "fresh" || calls.Load() != 0 {
+		t.Fatalf("missed fresh %+v", e)
+	}
+	q.Refresh = true
+	if e := run(); e.Outcome != scraper.Timeout || e.Complete || calls.Load() != 1 {
+		t.Fatalf("refresh %+v", e)
+	}
+	old := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	if err := store.Put(ctx, key, dune(site, old)); err != nil {
+		t.Fatal(err)
+	}
+	if e := run(); len(e.Results) != 1 || !e.Results[0].Stale || e.Results[0].Eligible || e.Results[0].Total != nil || !e.Results[0].Offer.CheckedAt.Equal(old) {
+		t.Fatalf("stale: %+v", e)
+	}
+	adapter.find = func(context.Context, offer.Query, scraper.FetchFunc) (offer.Batch, error) {
+		return offer.Batch{}, &scraper.FetchError{Outcome: scraper.Denied}
+	}
+	if e := run(); e.Outcome != scraper.Denied || len(e.Results) > 0 {
+		t.Fatal("access denial exposed saved rows")
 	}
 }
 
-func TestSearchError_Error(t *testing.T) {
-	tests := []struct {
-		site string
-		err  error
-		want string
-	}{
-		{"kitapyurdu.com", errors.New("timeout"), "kitapyurdu.com: timeout"},
-		{"bkmkitap.com", errors.New("404 not found"), "bkmkitap.com: 404 not found"},
-		{"", errors.New("empty site"), ": empty site"},
+func TestCacheFallbackRechecksFreshnessAtTimeout(t *testing.T) {
+	store, err := cache.Open(filepath.Join(t.TempDir(), "cache.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 
-	for _, tt := range tests {
-		se := SearchError{Site: tt.site, Err: tt.err}
-		if got := se.Error(); got != tt.want {
-			t.Errorf("SearchError{%q, %q}.Error() = %q, want %q", tt.site, tt.err, got, tt.want)
+	synctest.Test(t, func(t *testing.T) {
+		const site = "books.example"
+		q := offer.Query{Text: "Dune", Limit: 5}
+		now := time.Now()
+		batch := dune(site, now)
+		batch.Complete = false
+		aging := batch.Offers[0]
+		aging.ListingID = "aging"
+		aging.CheckedAt = now.Add(-15*time.Minute + 5*time.Second)
+		unverified := batch.Offers[0]
+		unverified.ListingID, unverified.ISBN, unverified.Evidence = "unverified", "", nil
+		unknownTotal := aging
+		unknownTotal.ListingID, unknownTotal.Shipping = "unknown-total", nil
+		batch.Offers = append(batch.Offers, aging, unverified, unknownTotal)
+		if err := store.Put(t.Context(), cache.Key{Site: site, Query: q}, batch); err != nil {
+			t.Fatal(err)
 		}
-	}
-}
 
-func TestEngine_Search_SingleScraper_Success(t *testing.T) {
-	books := []scraper.BookResult{
-		{Title: "Go Programming", TotalPrice: 50.0, Site: "site-a", Category: scraper.NewBook},
-		{Title: "Advanced Go", TotalPrice: 75.0, Site: "site-a", Category: scraper.NewBook},
-	}
-	s := &mockScraper{name: "site-a", results: books}
-	e := NewEngine(nil, s)
-
-	result := e.Search(context.Background(), optsNoFilter("go", scraper.TitleSearch), nil)
-
-	if len(result.Errors) != 0 {
-		t.Errorf("expected 0 errors, got %d", len(result.Errors))
-	}
-	if len(result.Results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(result.Results))
-	}
-	if result.Results[0].Title != "Go Programming" {
-		t.Errorf("expected first result title %q, got %q", "Go Programming", result.Results[0].Title)
-	}
-}
-
-func TestEngine_Search_MultipleScraper_Success(t *testing.T) {
-	fc := scraper.NewFirecrawlClient("key", "http://localhost")
-
-	s1 := &mockScraper{
-		name: "site-a",
-		results: []scraper.BookResult{
-			{Title: "Book C", TotalPrice: 100.0, Site: "site-a"},
-			{Title: "Book A", TotalPrice: 30.0, Site: "site-a"},
-		},
-	}
-	s2 := &mockScraper{
-		name: "site-b",
-		results: []scraper.BookResult{
-			{Title: "Book B", TotalPrice: 50.0, Site: "site-b"},
-		},
-	}
-
-	// Use firecrawl so there's no 1-second sleep between scrapers
-	e := NewEngine(fc, s1, s2)
-	result := e.Search(context.Background(), optsNoFilter("test", scraper.TitleSearch), nil)
-
-	if len(result.Errors) != 0 {
-		t.Errorf("expected 0 errors, got %d", len(result.Errors))
-	}
-	if len(result.Results) != 3 {
-		t.Fatalf("expected 3 results, got %d", len(result.Results))
-	}
-
-	// Results must be sorted by TotalPrice ascending
-	if result.Results[0].Title != "Book A" {
-		t.Errorf("expected first result %q, got %q", "Book A", result.Results[0].Title)
-	}
-	if result.Results[1].Title != "Book B" {
-		t.Errorf("expected second result %q, got %q", "Book B", result.Results[1].Title)
-	}
-	if result.Results[2].Title != "Book C" {
-		t.Errorf("expected third result %q, got %q", "Book C", result.Results[2].Title)
-	}
-}
-
-func TestEngine_Search_ScraperError(t *testing.T) {
-	scrErr := errors.New("network timeout")
-	s := &mockScraper{name: "failing-site", err: scrErr}
-	e := NewEngine(nil, s)
-
-	result := e.Search(context.Background(), optsNoFilter("query", scraper.TitleSearch), nil)
-
-	if len(result.Results) != 0 {
-		t.Errorf("expected 0 results, got %d", len(result.Results))
-	}
-	if len(result.Errors) != 1 {
-		t.Fatalf("expected 1 error, got %d", len(result.Errors))
-	}
-	if result.Errors[0].Site != "failing-site" {
-		t.Errorf("expected error site %q, got %q", "failing-site", result.Errors[0].Site)
-	}
-	if result.Errors[0].Err != scrErr {
-		t.Errorf("expected error %v, got %v", scrErr, result.Errors[0].Err)
-	}
-}
-
-func TestEngine_Search_MixedResults(t *testing.T) {
-	fc := scraper.NewFirecrawlClient("key", "http://localhost")
-
-	s1 := &mockScraper{
-		name: "good-site",
-		results: []scraper.BookResult{
-			{Title: "Found Book", TotalPrice: 40.0, Site: "good-site"},
-		},
-	}
-	s2 := &mockScraper{
-		name: "bad-site",
-		err:  errors.New("500 internal error"),
-	}
-	s3 := &mockScraper{
-		name: "another-good",
-		results: []scraper.BookResult{
-			{Title: "Another Book", TotalPrice: 20.0, Site: "another-good"},
-		},
-	}
-
-	e := NewEngine(fc, s1, s2, s3)
-	result := e.Search(context.Background(), optsNoFilter("mixed", scraper.TitleSearch), nil)
-
-	if len(result.Results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(result.Results))
-	}
-	if len(result.Errors) != 1 {
-		t.Fatalf("expected 1 error, got %d", len(result.Errors))
-	}
-	if result.Errors[0].Site != "bad-site" {
-		t.Errorf("expected error from %q, got %q", "bad-site", result.Errors[0].Site)
-	}
-
-	// Results sorted by price
-	if result.Results[0].TotalPrice != 20.0 {
-		t.Errorf("expected cheapest first (20.0), got %.2f", result.Results[0].TotalPrice)
-	}
-	if result.Results[1].TotalPrice != 40.0 {
-		t.Errorf("expected second result price 40.0, got %.2f", result.Results[1].TotalPrice)
-	}
-}
-
-func TestEngine_Search_SortsByTotalPrice(t *testing.T) {
-	books := []scraper.BookResult{
-		{Title: "Expensive", TotalPrice: 200.0},
-		{Title: "Cheap", TotalPrice: 10.0},
-		{Title: "Mid", TotalPrice: 80.0},
-		{Title: "Free", TotalPrice: 0.0},
-		{Title: "Mid2", TotalPrice: 80.0},
-	}
-	s := &mockScraper{name: "site", results: books}
-	e := NewEngine(nil, s)
-
-	result := e.Search(context.Background(), optsNoFilter("sort-test", scraper.TitleSearch), nil)
-
-	if len(result.Results) != 5 {
-		t.Fatalf("expected 5 results, got %d", len(result.Results))
-	}
-
-	for i := 1; i < len(result.Results); i++ {
-		if result.Results[i].TotalPrice < result.Results[i-1].TotalPrice {
-			t.Errorf("results not sorted: index %d (%.2f) < index %d (%.2f)",
-				i, result.Results[i].TotalPrice, i-1, result.Results[i-1].TotalPrice)
+		a := fixtureAdapter{source: fixtureSource(site), find: func(ctx context.Context, _ offer.Query, _ scraper.FetchFunc) (offer.Batch, error) {
+			<-ctx.Done()
+			return offer.Batch{}, ctx.Err()
+		}}
+		events := New([]scraper.Adapter{a}, nil, store, offer.Buyer{}).Search(t.Context(), q)
+		ev := <-events
+		for range events {
 		}
-	}
-
-	if result.Results[0].Title != "Free" {
-		t.Errorf("expected cheapest first %q, got %q", "Free", result.Results[0].Title)
-	}
-	if result.Results[4].Title != "Expensive" {
-		t.Errorf("expected most expensive last %q, got %q", "Expensive", result.Results[4].Title)
-	}
-}
-
-func TestEngine_Search_StatusChannel(t *testing.T) {
-	fc := scraper.NewFirecrawlClient("key", "http://localhost")
-
-	s1 := &mockScraper{
-		name: "ok-site",
-		results: []scraper.BookResult{
-			{Title: "B1", TotalPrice: 10.0},
-		},
-	}
-	s2 := &mockScraper{
-		name: "err-site",
-		err:  errors.New("fail"),
-	}
-
-	e := NewEngine(fc, s1, s2)
-	ch := make(chan SiteStatus, 10)
-
-	var statuses []SiteStatus
-	done := make(chan struct{})
-	go func() {
-		for st := range ch {
-			statuses = append(statuses, st)
+		if ev.Outcome != scraper.Timeout || ev.Complete || ev.Cache != "stale" {
+			t.Errorf("fallback status: outcome=%q complete=%t cache=%q", ev.Outcome, ev.Complete, ev.Cache)
 		}
-		close(done)
-	}()
-
-	e.Search(context.Background(), optsNoFilter("status-test", scraper.TitleSearch), ch)
-	<-done
-
-	// We expect 4 status messages: searching+done for ok-site, searching+error for err-site
-	if len(statuses) != 4 {
-		t.Fatalf("expected 4 status updates, got %d: %+v", len(statuses), statuses)
-	}
-
-	// Build a map for easier checking
-	type key struct {
-		site   string
-		status string
-	}
-	seen := make(map[key]SiteStatus)
-	for _, st := range statuses {
-		seen[key{st.Site, st.Status}] = st
-	}
-
-	// ok-site: searching then done
-	if _, ok := seen[key{"ok-site", "searching"}]; !ok {
-		t.Error("missing 'searching' status for ok-site")
-	}
-	if st, ok := seen[key{"ok-site", "done"}]; !ok {
-		t.Error("missing 'done' status for ok-site")
-	} else if st.Count != 1 {
-		t.Errorf("expected count 1 for ok-site done, got %d", st.Count)
-	}
-
-	// err-site: searching then error
-	if _, ok := seen[key{"err-site", "searching"}]; !ok {
-		t.Error("missing 'searching' status for err-site")
-	}
-	if st, ok := seen[key{"err-site", "error"}]; !ok {
-		t.Error("missing 'error' status for err-site")
-	} else if st.Err == nil {
-		t.Error("expected non-nil error in error status for err-site")
-	}
-}
-
-func TestEngine_Search_NilStatusChannel(t *testing.T) {
-	s := &mockScraper{
-		name: "site",
-		results: []scraper.BookResult{
-			{Title: "Book", TotalPrice: 25.0},
-		},
-	}
-	e := NewEngine(nil, s)
-
-	// Should not panic with nil channel
-	result := e.Search(context.Background(), optsNoFilter("nil-ch", scraper.TitleSearch), nil)
-
-	if len(result.Results) != 1 {
-		t.Fatalf("expected 1 result, got %d", len(result.Results))
-	}
-	if len(result.Errors) != 0 {
-		t.Errorf("expected 0 errors, got %d", len(result.Errors))
-	}
-}
-
-func TestEngine_Search_NoScrapers(t *testing.T) {
-	e := NewEngine(nil)
-
-	result := e.Search(context.Background(), optsNoFilter("empty", scraper.TitleSearch), nil)
-
-	if len(result.Results) != 0 {
-		t.Errorf("expected 0 results, got %d", len(result.Results))
-	}
-	if len(result.Errors) != 0 {
-		t.Errorf("expected 0 errors, got %d", len(result.Errors))
-	}
-}
-
-func TestEngine_Search_NoScrapers_WithChannel(t *testing.T) {
-	e := NewEngine(nil)
-	ch := make(chan SiteStatus, 10)
-
-	var statuses []SiteStatus
-	done := make(chan struct{})
-	go func() {
-		for st := range ch {
-			statuses = append(statuses, st)
+		if len(ev.Results) != 2 {
+			t.Errorf("fallback returned %d rows, want only the fresh and aged verified offers", len(ev.Results))
 		}
-		close(done)
-	}()
-
-	result := e.Search(context.Background(), optsNoFilter("empty", scraper.TitleSearch), ch)
-	<-done
-
-	if len(result.Results) != 0 {
-		t.Errorf("expected 0 results, got %d", len(result.Results))
-	}
-	if len(statuses) != 0 {
-		t.Errorf("expected 0 status updates, got %d", len(statuses))
-	}
+		var freshSeen, staleSeen bool
+		for _, r := range ev.Results {
+			switch r.Offer.ListingID {
+			case "dune":
+				freshSeen = true
+				if !r.Eligible || r.Stale || r.Total == nil || *r.Total != 51600 {
+					t.Errorf("still-fresh offer should be rankable: %+v", r)
+				}
+			case "aging":
+				staleSeen = true
+				if !r.Stale || r.Eligible || r.Total != nil || !r.Offer.CheckedAt.Equal(aging.CheckedAt) {
+					t.Errorf("aged offer must be stale with its original check time and no total: %+v", r)
+				}
+			default:
+				t.Errorf("fallback returned unrankable offer %q", r.Offer.ListingID)
+			}
+		}
+		if !freshSeen || !staleSeen {
+			t.Error("fallback did not preserve both verified offers")
+		}
+	})
 }
 
-func TestEngine_Search_FirecrawlPassedToScrapers(t *testing.T) {
-	fc := scraper.NewFirecrawlClient("test-key", "http://fc.local")
-	s1 := &mockScraper{name: "site-a"}
-	s2 := &mockScraper{name: "site-b"}
-	s3 := &mockScraper{name: "site-c"}
-
-	e := NewEngine(fc, s1, s2, s3)
-	e.Search(context.Background(), optsNoFilter("fc-test", scraper.TitleSearch), nil)
-
-	for _, s := range []*mockScraper{s1, s2, s3} {
-		if s.fc == nil {
-			t.Errorf("expected SetFirecrawl called on %q, but fc is nil", s.name)
+func TestPartialFailure(t *testing.T) {
+	a := fixtureAdapter{fixtureSource("shop.example"), func(ctx context.Context, q offer.Query, f scraper.FetchFunc) (offer.Batch, error) {
+		_, err := f(ctx, scraper.Request{URL: "https://shop.example/detail"})
+		return dune("shop.example", time.Now()), err
+	}}
+	fetch := func(_ context.Context, r scraper.Request) (scraper.Page, error) {
+		if r.Source.Domain != "shop.example" {
+			t.Error("fetch not bound to site")
 		}
-		if s.fc != fc {
-			t.Errorf("expected scraper %q to receive the engine's firecrawl client", s.name)
-		}
+		return scraper.Page{Method: "blood"}, scraper.ErrBrowserMissing
 	}
-}
-
-func TestEngine_Search_FirecrawlNotPassedWhenNil(t *testing.T) {
-	s1 := &mockScraper{name: "site-a"}
-	s2 := &mockScraper{name: "site-b"}
-
-	e := NewEngine(nil, s1, s2)
-	e.Search(context.Background(), optsNoFilter("no-fc", scraper.TitleSearch), nil)
-
-	for _, s := range []*mockScraper{s1, s2} {
-		if s.fc != nil {
-			t.Errorf("expected SetFirecrawl NOT called on %q when firecrawl is nil", s.name)
-		}
-	}
-}
-
-func TestGroupByCategory(t *testing.T) {
-	results := []scraper.BookResult{
-		{Title: "Used 1", Category: scraper.UsedBook},
-		{Title: "New 1", Category: scraper.NewBook},
-		{Title: "Used 2", Category: scraper.UsedBook},
-		{Title: "New 2", Category: scraper.NewBook},
-		{Title: "New 3", Category: scraper.NewBook},
-	}
-
-	used, new_ := GroupByCategory(results)
-
-	if len(used) != 2 {
-		t.Fatalf("expected 2 used books, got %d", len(used))
-	}
-	if len(new_) != 3 {
-		t.Fatalf("expected 3 new books, got %d", len(new_))
-	}
-
-	for _, b := range used {
-		if b.Category != scraper.UsedBook {
-			t.Errorf("expected UsedBook category for %q, got %d", b.Title, b.Category)
-		}
-	}
-	for _, b := range new_ {
-		if b.Category != scraper.NewBook {
-			t.Errorf("expected NewBook category for %q, got %d", b.Title, b.Category)
-		}
-	}
-
-	// Verify order is preserved
-	if used[0].Title != "Used 1" || used[1].Title != "Used 2" {
-		t.Errorf("used books order not preserved: got %q, %q", used[0].Title, used[1].Title)
-	}
-	if new_[0].Title != "New 1" || new_[1].Title != "New 2" || new_[2].Title != "New 3" {
-		t.Errorf("new books order not preserved: got %q, %q, %q", new_[0].Title, new_[1].Title, new_[2].Title)
-	}
-}
-
-func TestGroupByCategory_Empty(t *testing.T) {
-	used, new_ := GroupByCategory(nil)
-	if used != nil {
-		t.Errorf("expected nil used slice, got %v", used)
-	}
-	if new_ != nil {
-		t.Errorf("expected nil new slice, got %v", new_)
-	}
-
-	used2, new2 := GroupByCategory([]scraper.BookResult{})
-	if used2 != nil {
-		t.Errorf("expected nil used slice for empty input, got %v", used2)
-	}
-	if new2 != nil {
-		t.Errorf("expected nil new slice for empty input, got %v", new2)
-	}
-}
-
-func TestGroupByCategory_OnlyUsed(t *testing.T) {
-	results := []scraper.BookResult{
-		{Title: "Used A", Category: scraper.UsedBook},
-		{Title: "Used B", Category: scraper.UsedBook},
-		{Title: "Used C", Category: scraper.UsedBook},
-	}
-
-	used, new_ := GroupByCategory(results)
-
-	if len(used) != 3 {
-		t.Fatalf("expected 3 used books, got %d", len(used))
-	}
-	if new_ != nil {
-		t.Errorf("expected nil new slice, got %v", new_)
-	}
-
-	expected := []string{"Used A", "Used B", "Used C"}
-	for i, name := range expected {
-		if used[i].Title != name {
-			t.Errorf("used[%d]: expected %q, got %q", i, name, used[i].Title)
-		}
-	}
-}
-
-func TestGroupByCategory_OnlyNew(t *testing.T) {
-	results := []scraper.BookResult{
-		{Title: "New A", Category: scraper.NewBook},
-		{Title: "New B", Category: scraper.NewBook},
-	}
-
-	used, new_ := GroupByCategory(results)
-
-	if used != nil {
-		t.Errorf("expected nil used slice, got %v", used)
-	}
-	if len(new_) != 2 {
-		t.Fatalf("expected 2 new books, got %d", len(new_))
-	}
-
-	if new_[0].Title != "New A" || new_[1].Title != "New B" {
-		t.Errorf("expected [New A, New B], got [%s, %s]", new_[0].Title, new_[1].Title)
-	}
-}
-
-func TestFilterByRelevance(t *testing.T) {
-	results := []scraper.BookResult{
-		{Title: "Suç ve Ceza", Relevance: 0.9},
-		{Title: "Python Kitabı", Relevance: 0.1},
-		{Title: "Suç ve Ceza Özet", Relevance: 0.6},
-	}
-
-	filtered := FilterByRelevance(results, 0.3)
-	if len(filtered) != 2 {
-		t.Errorf("expected 2 results above threshold, got %d", len(filtered))
-	}
-	for _, r := range filtered {
-		if r.Relevance < 0.3 {
-			t.Errorf("result %q has relevance %.2f, below threshold 0.3", r.Title, r.Relevance)
-		}
-	}
-}
-
-func TestScoreAndFilterResults(t *testing.T) {
-	results := []scraper.BookResult{
-		{Title: "Suç ve Ceza", Author: "Dostoyevski", Publisher: "Can"},
-		{Title: "Mutfak Sırları", Author: "Arda", Publisher: "Alfa"},
-		{Title: "Suç ve Ceza - Özel Baskı", Author: "Fyodor Dostoyevski", Publisher: "İş Bankası"},
-	}
-
-	opts := SearchOptions{
-		Query:           "Suç ve Ceza",
-		AuthorFilter:    "",
-		PublisherFilter: "",
-		MinRelevance:    0.3,
-	}
-
-	scored := ScoreAndFilterResults(results, opts)
-	// "Mutfak Sırları" should be filtered out
-	for _, r := range scored {
-		if r.Title == "Mutfak Sırları" {
-			t.Errorf("irrelevant result %q should have been filtered", r.Title)
-		}
-	}
-	// Remaining results should have Relevance > 0
-	for _, r := range scored {
-		if r.Relevance <= 0 {
-			t.Errorf("result %q has zero relevance", r.Title)
-		}
+	e := <-New([]scraper.Adapter{a}, fetch, nil, offer.Buyer{}).Search(t.Context(), offer.Query{Text: "Dune", Limit: 3})
+	if e.Complete || !e.BrowserMissing || len(e.Results) != 1 || e.Outcome != scraper.MissingConfig {
+		t.Fatalf("lost partial evidence: %+v", e)
 	}
 }

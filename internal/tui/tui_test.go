@@ -1,1653 +1,863 @@
 package tui
 
 import (
-	"context"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/lynicis/trbooksearch/internal/engine"
+	"github.com/lynicis/trbooksearch/internal/offer"
+	"github.com/lynicis/trbooksearch/internal/scraper"
+
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
-	"github.com/lynicis/trbooksearch/internal/engine"
-	"github.com/lynicis/trbooksearch/internal/scraper"
+	"charm.land/lipgloss/v2"
 )
 
-func makeResult(site, title, author, seller string, price, cargo, total float64) scraper.BookResult {
-	return scraper.BookResult{
-		Site:       site,
-		Title:      title,
-		Author:     author,
-		Seller:     seller,
-		Price:      price,
-		CargoFee:   cargo,
-		TotalPrice: total,
-		URL:        fmt.Sprintf("https://%s/%s", site, strings.ReplaceAll(title, " ", "-")),
+func listing(site, id, title string, price int64) offer.Offer {
+	return offer.Offer{
+		Site: site, ListingID: id, Title: title, Author: "Frank Herbert",
+		URL: "https://" + site + "/" + id, Price: price,
+		Format: "physical", Condition: "new", Collectible: "ordinary", Availability: "in-stock",
+		CheckedAt: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC),
+		Evidence:  map[string]string{"isbn": "isbn"},
 	}
 }
 
-func makeResultWithURL(site, title, url string, total float64) scraper.BookResult {
-	return scraper.BookResult{
-		Site:       site,
-		Title:      title,
-		TotalPrice: total,
-		URL:        url,
+// result builds a compared row; the engine normally produces these.
+func result(site, id, title string, price, total int64, eligible bool) offer.Result {
+	t := total
+	return offer.Result{
+		Offer: listing(site, id, title, price), ID: site + "|" + id, Group: "g1",
+		Match: "exact", Eligible: eligible, Total: &t,
 	}
 }
 
-func TestTruncate(t *testing.T) {
-	tests := []struct {
-		name   string
-		s      string
-		maxLen int
-		want   string
-	}{
-		{"short string", "abc", 10, "abc"},
-		{"exact length", "abcde", 5, "abcde"},
-		{"over length", "abcdefgh", 5, "abcd…"},
-		{"maxLen 0", "hello", 0, ""},
-		{"maxLen negative", "hello", -3, ""},
-		{"maxLen 1", "hello", 1, "…"},
-		{"maxLen 2", "hello", 2, "h…"},
-		{"empty string", "", 5, ""},
-		{"unicode chars", "merhaba dünya", 8, "merhaba…"},
-		{"unicode exact", "dünya", 5, "dünya"},
-		{"unicode over", "dünya", 3, "dü…"},
-		{"single char fits", "a", 1, "a"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := truncate(tt.s, tt.maxLen)
-			if got != tt.want {
-				t.Errorf("truncate(%q, %d) = %q, want %q", tt.s, tt.maxLen, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPadRight(t *testing.T) {
-	tests := []struct {
-		name  string
-		s     string
-		width int
-		want  string
-	}{
-		{"shorter than width", "abc", 6, "abc   "},
-		{"exact width", "abcdef", 6, "abcdef"},
-		{"longer than width", "abcdefgh", 6, "abcdefgh"},
-		{"empty string", "", 4, "    "},
-		{"width 0", "abc", 0, "abc"},
-		{"unicode shorter", "dünya", 8, "dünya   "},
-		{"unicode exact", "dünya", 5, "dünya"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := padRight(tt.s, tt.width)
-			if got != tt.want {
-				t.Errorf("padRight(%q, %d) = %q, want %q", tt.s, tt.width, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestHyperlink(t *testing.T) {
-	url := "https://example.com/book"
-	text := "My Book"
-	got := hyperlink(url, text)
-
-	// OSC 8 format: \x1b]8;;<url>\x1b\\<text>\x1b]8;;\x1b\\
-	want := fmt.Sprintf("\x1b]8;;%s\x1b\\%s\x1b]8;;\x1b\\", url, text)
-	if got != want {
-		t.Errorf("hyperlink(%q, %q) = %q, want %q", url, text, got, want)
-	}
-
-	// Verify the text appears inside the escape sequence
-	if !strings.Contains(got, text) {
-		t.Error("hyperlink output should contain the display text")
-	}
-	if !strings.Contains(got, url) {
-		t.Error("hyperlink output should contain the URL")
-	}
-}
-
-func TestCountSites(t *testing.T) {
-	tests := []struct {
-		name    string
-		results []scraper.BookResult
-		want    int
-	}{
-		{
-			"multiple distinct sites",
-			[]scraper.BookResult{
-				{Site: "kitapyurdu.com"},
-				{Site: "bkmkitap.com"},
-				{Site: "idefix.com"},
-			},
-			3,
-		},
-		{
-			"duplicates",
-			[]scraper.BookResult{
-				{Site: "kitapyurdu.com"},
-				{Site: "kitapyurdu.com"},
-				{Site: "bkmkitap.com"},
-			},
-			2,
-		},
-		{
-			"all same site",
-			[]scraper.BookResult{
-				{Site: "kitapyurdu.com"},
-				{Site: "kitapyurdu.com"},
-			},
-			1,
-		},
-		{"empty results", nil, 0},
-		{"single result", []scraper.BookResult{{Site: "a.com"}}, 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := countSites(tt.results)
-			if got != tt.want {
-				t.Errorf("countSites() = %d, want %d", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestMax(t *testing.T) {
-	tests := []struct {
-		a, b, want int
-	}{
-		{5, 3, 5},
-		{3, 5, 5},
-		{4, 4, 4},
-		{0, 0, 0},
-		{-1, -5, -1},
-		{-3, 2, 2},
-	}
-	for _, tt := range tests {
-		t.Run(fmt.Sprintf("max(%d,%d)", tt.a, tt.b), func(t *testing.T) {
-			got := max(tt.a, tt.b)
-			if got != tt.want {
-				t.Errorf("max(%d, %d) = %d, want %d", tt.a, tt.b, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestCompareFloat(t *testing.T) {
-	tests := []struct {
-		name string
-		a, b float64
-		want int
-	}{
-		{"a less than b", 1.5, 2.5, -1},
-		{"a greater than b", 3.0, 1.0, 1},
-		{"a equals b", 2.5, 2.5, 0},
-		{"both zero", 0.0, 0.0, 0},
-		{"negative values", -1.5, -0.5, -1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := compareFloat(tt.a, tt.b)
-			if got != tt.want {
-				t.Errorf("compareFloat(%f, %f) = %d, want %d", tt.a, tt.b, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestApplyFilter(t *testing.T) {
-	results := []scraper.BookResult{
-		makeResult("kitapyurdu.com", "Go Programming", "John Doe", "SellerA", 50, 10, 60),
-		makeResult("bkmkitap.com", "Python Basics", "Jane Smith", "SellerB", 40, 5, 45),
-		makeResult("idefix.com", "Go Advanced", "Bob Brown", "SellerC", 70, 0, 70),
-	}
-
-	t.Run("empty text returns all", func(t *testing.T) {
-		got := applyFilter(results, "", -1)
-		if len(got) != 3 {
-			t.Errorf("expected 3 results, got %d", len(got))
-		}
-	})
-
-	t.Run("filter by title all columns", func(t *testing.T) {
-		got := applyFilter(results, "go", -1)
-		if len(got) != 2 {
-			t.Errorf("expected 2 results matching 'go', got %d", len(got))
-		}
-	})
-
-	t.Run("filter by site column", func(t *testing.T) {
-		got := applyFilter(results, "kitapyurdu", colIdxSite)
-		if len(got) != 1 {
-			t.Errorf("expected 1 result for kitapyurdu, got %d", len(got))
-		}
-		if len(got) > 0 && got[0].Site != "kitapyurdu.com" {
-			t.Errorf("expected kitapyurdu.com, got %s", got[0].Site)
-		}
-	})
-
-	t.Run("filter by title column", func(t *testing.T) {
-		got := applyFilter(results, "python", colIdxTitle)
-		if len(got) != 1 {
-			t.Errorf("expected 1 result for python, got %d", len(got))
-		}
-	})
-
-	t.Run("no matches", func(t *testing.T) {
-		got := applyFilter(results, "nonexistent", -1)
-		if len(got) != 0 {
-			t.Errorf("expected 0 results, got %d", len(got))
-		}
-	})
-
-	t.Run("case insensitive", func(t *testing.T) {
-		got := applyFilter(results, "GO PROGRAMMING", -1)
-		if len(got) != 1 {
-			t.Errorf("expected 1 result for case-insensitive match, got %d", len(got))
-		}
-	})
-}
-
-func TestMatchesFilter(t *testing.T) {
-	r := scraper.BookResult{
-		Site:        "kitapyurdu.com",
-		Title:       "Go Programming Language",
-		Author:      "Alan Donovan",
-		Seller:      "Kitap Dünyası",
-		Price:       125.50,
-		CargoFee:    15.00,
-		TotalPrice:  140.50,
-		LoyaltyNote: "Hepsiburada Premium",
-	}
-
-	tests := []struct {
-		name   string
-		text   string
-		column int
-		want   bool
-	}{
-		// Per-column matches
-		{"site match", "kitapyurdu", colIdxSite, true},
-		{"site no match", "bkmkitap", colIdxSite, false},
-		{"title match", "programming", colIdxTitle, true},
-		{"title no match", "python", colIdxTitle, false},
-		{"author match", "donovan", colIdxAuthor, true},
-		{"author no match", "smith", colIdxAuthor, false},
-		{"seller match", "dünya", colIdxSeller, true},
-		{"seller no match", "abc", colIdxSeller, false},
-		{"price match", "125.50", colIdxPrice, true},
-		{"price no match", "999.00", colIdxPrice, false},
-		{"cargo match", "15.00", colIdxCargo, true},
-		{"cargo no match", "20.00", colIdxCargo, false},
-		{"total match", "140.50", colIdxTotal, true},
-		{"total no match", "200.00", colIdxTotal, false},
-
-		// All-columns mode (default, column = -1)
-		{"all columns - matches site", "kitapyurdu", -1, true},
-		{"all columns - matches title", "programming", -1, true},
-		{"all columns - matches author", "donovan", -1, true},
-		{"all columns - matches seller", "dünya", -1, true},
-		{"all columns - matches loyalty note", "premium", -1, true},
-		{"all columns - no match anywhere", "zzzzz", -1, false},
-
-		// Case insensitivity: matchesFilter expects text to already be lowercased
-		// (applyFilter calls strings.ToLower before passing to matchesFilter).
-		// The match() closure lowercases the *field* but not the text parameter.
-		{"case insensitive - lowered text matches", "kitapyurdu", colIdxSite, true},
-		{"case insensitive - lowered title text", "go programming", colIdxTitle, true},
-		// Uppercase text won't match because matchesFilter doesn't lowercase it
-		{"uppercase text does not match", "KITAPYURDU", colIdxSite, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := matchesFilter(r, tt.text, tt.column)
-			if got != tt.want {
-				t.Errorf("matchesFilter(text=%q, column=%d) = %v, want %v",
-					tt.text, tt.column, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestApplySort(t *testing.T) {
-	results := []scraper.BookResult{
-		makeResult("bkmkitap.com", "Python", "Jane", "SellerB", 40, 5, 45),
-		makeResult("idefix.com", "Go Advanced", "Bob", "SellerC", 70, 0, 70),
-		makeResult("kitapyurdu.com", "Algorithms", "Alice", "SellerA", 50, 10, 60),
-	}
-
-	t.Run("direction 2 returns original order", func(t *testing.T) {
-		got := applySort(results, colIdxTitle, 2)
-		if len(got) != len(results) {
-			t.Fatalf("expected %d results, got %d", len(results), len(got))
-		}
-		for i := range results {
-			if got[i].Title != results[i].Title {
-				t.Errorf("index %d: expected %q, got %q", i, results[i].Title, got[i].Title)
-			}
-		}
-	})
-
-	t.Run("column -1 returns original order", func(t *testing.T) {
-		got := applySort(results, -1, 0)
-		if len(got) != len(results) {
-			t.Fatalf("expected %d results, got %d", len(results), len(got))
-		}
-		for i := range results {
-			if got[i].Title != results[i].Title {
-				t.Errorf("index %d: expected %q, got %q", i, results[i].Title, got[i].Title)
-			}
-		}
-	})
-
-	t.Run("sort by title ascending", func(t *testing.T) {
-		got := applySort(results, colIdxTitle, 0)
-		expected := []string{"Algorithms", "Go Advanced", "Python"}
-		for i, want := range expected {
-			if got[i].Title != want {
-				t.Errorf("index %d: expected %q, got %q", i, want, got[i].Title)
-			}
-		}
-	})
-
-	t.Run("sort by title descending", func(t *testing.T) {
-		got := applySort(results, colIdxTitle, 1)
-		expected := []string{"Python", "Go Advanced", "Algorithms"}
-		for i, want := range expected {
-			if got[i].Title != want {
-				t.Errorf("index %d: expected %q, got %q", i, want, got[i].Title)
-			}
-		}
-	})
-
-	t.Run("sort by site ascending", func(t *testing.T) {
-		got := applySort(results, colIdxSite, 0)
-		expected := []string{"bkmkitap.com", "idefix.com", "kitapyurdu.com"}
-		for i, want := range expected {
-			if got[i].Site != want {
-				t.Errorf("index %d: expected %q, got %q", i, want, got[i].Site)
-			}
-		}
-	})
-
-	t.Run("sort by price ascending", func(t *testing.T) {
-		got := applySort(results, colIdxPrice, 0)
-		expectedPrices := []float64{40, 50, 70}
-		for i, want := range expectedPrices {
-			if got[i].Price != want {
-				t.Errorf("index %d: expected price %.2f, got %.2f", i, want, got[i].Price)
-			}
-		}
-	})
-
-	t.Run("sort by price descending", func(t *testing.T) {
-		got := applySort(results, colIdxPrice, 1)
-		expectedPrices := []float64{70, 50, 40}
-		for i, want := range expectedPrices {
-			if got[i].Price != want {
-				t.Errorf("index %d: expected price %.2f, got %.2f", i, want, got[i].Price)
-			}
-		}
-	})
-
-	t.Run("sort by total ascending", func(t *testing.T) {
-		got := applySort(results, colIdxTotal, 0)
-		expectedTotals := []float64{45, 60, 70}
-		for i, want := range expectedTotals {
-			if got[i].TotalPrice != want {
-				t.Errorf("index %d: expected total %.2f, got %.2f", i, want, got[i].TotalPrice)
-			}
-		}
-	})
-
-	t.Run("sort by cargo ascending", func(t *testing.T) {
-		got := applySort(results, colIdxCargo, 0)
-		expectedCargo := []float64{0, 5, 10}
-		for i, want := range expectedCargo {
-			if got[i].CargoFee != want {
-				t.Errorf("index %d: expected cargo %.2f, got %.2f", i, want, got[i].CargoFee)
-			}
-		}
-	})
-
-	t.Run("sort by author ascending", func(t *testing.T) {
-		got := applySort(results, colIdxAuthor, 0)
-		expected := []string{"Alice", "Bob", "Jane"}
-		for i, want := range expected {
-			if got[i].Author != want {
-				t.Errorf("index %d: expected %q, got %q", i, want, got[i].Author)
-			}
-		}
-	})
-
-	t.Run("sort by seller ascending", func(t *testing.T) {
-		got := applySort(results, colIdxSeller, 0)
-		expected := []string{"SellerA", "SellerB", "SellerC"}
-		for i, want := range expected {
-			if got[i].Seller != want {
-				t.Errorf("index %d: expected %q, got %q", i, want, got[i].Seller)
-			}
-		}
-	})
-
-	t.Run("does not modify original slice", func(t *testing.T) {
-		original := make([]scraper.BookResult, len(results))
-		copy(original, results)
-		_ = applySort(results, colIdxTitle, 0)
-		for i := range results {
-			if results[i].Title != original[i].Title {
-				t.Errorf("original slice was modified at index %d", i)
-			}
-		}
-	})
-}
-
-func TestRenderCheapest3(t *testing.T) {
-	t.Run("empty results", func(t *testing.T) {
-		got := renderCheapest3(nil)
-		if got != "" {
-			t.Errorf("expected empty string for nil results, got %q", got)
-		}
-		got = renderCheapest3([]scraper.BookResult{})
-		if got != "" {
-			t.Errorf("expected empty string for empty results, got %q", got)
-		}
-	})
-
-	t.Run("single result", func(t *testing.T) {
-		results := []scraper.BookResult{
-			makeResult("kitapyurdu.com", "Go Book", "Author", "Seller", 50, 10, 60),
-		}
-		got := renderCheapest3(results)
-		if got == "" {
-			t.Fatal("expected non-empty output for 1 result")
-		}
-		if !strings.Contains(got, "En Ucuz 3 Sonuç") {
-			t.Error("output should contain 'En Ucuz 3 Sonuç' title")
-		}
-		if !strings.Contains(got, "1.") {
-			t.Error("output should contain rank '1.'")
-		}
-		// Should not contain rank 2 or 3
-		if strings.Contains(got, "2.") {
-			t.Error("output should not contain rank '2.' for single result")
-		}
-	})
-
-	t.Run("three or more results", func(t *testing.T) {
-		results := []scraper.BookResult{
-			makeResult("site1.com", "Cheap Book", "A1", "S1", 20, 5, 25),
-			makeResult("site2.com", "Mid Book", "A2", "S2", 40, 5, 45),
-			makeResult("site3.com", "Expensive Book", "A3", "S3", 60, 10, 70),
-			makeResult("site4.com", "Very Expensive", "A4", "S4", 100, 10, 110),
-		}
-		got := renderCheapest3(results)
-		if !strings.Contains(got, "1.") {
-			t.Error("output should contain rank '1.'")
-		}
-		if !strings.Contains(got, "2.") {
-			t.Error("output should contain rank '2.'")
-		}
-		if !strings.Contains(got, "3.") {
-			t.Error("output should contain rank '3.'")
-		}
-		// Only top 3 should appear
-		if strings.Contains(got, "Very Expensive") {
-			t.Error("4th result should not appear in cheapest 3")
-		}
-	})
-
-	t.Run("deduplication by URL+Site", func(t *testing.T) {
-		results := []scraper.BookResult{
-			makeResultWithURL("site1.com", "Book A", "https://site1.com/book-a", 25),
-			makeResultWithURL("site1.com", "Book A", "https://site1.com/book-a", 30), // dupe
-			makeResultWithURL("site2.com", "Book B", "https://site2.com/book-b", 45),
-			makeResultWithURL("site3.com", "Book C", "https://site3.com/book-c", 70),
-		}
-		got := renderCheapest3(results)
-		// Should show 3 unique books: Book A, Book B, Book C
-		if !strings.Contains(got, "3.") {
-			t.Error("should show 3 unique results after dedup")
-		}
-	})
-
-	t.Run("deduplication falls back to title when URL empty", func(t *testing.T) {
-		results := []scraper.BookResult{
-			{Site: "site1.com", Title: "Book A", TotalPrice: 25},
-			{Site: "site1.com", Title: "Book A", TotalPrice: 30}, // same site+title, no URL
-			{Site: "site2.com", Title: "Book B", TotalPrice: 45},
-		}
-		got := renderCheapest3(results)
-		// After dedup: Book A (site1) and Book B (site2) = 2 unique
-		if strings.Contains(got, "3.") {
-			t.Error("should only have 2 unique results after dedup")
-		}
-		if !strings.Contains(got, "2.") {
-			t.Error("should have 2 unique results after dedup")
-		}
-	})
-
-	t.Run("result with seller shows seller", func(t *testing.T) {
-		results := []scraper.BookResult{
-			makeResult("site1.com", "Book A", "Auth", "TopSeller", 20, 5, 25),
-		}
-		got := renderCheapest3(results)
-		if !strings.Contains(got, "TopSeller") {
-			t.Error("output should contain seller name")
-		}
-	})
-
-	t.Run("result without seller omits seller", func(t *testing.T) {
-		results := []scraper.BookResult{
-			{Site: "site1.com", Title: "Book A", TotalPrice: 25, URL: "https://site1.com/a"},
-		}
-		got := renderCheapest3(results)
-		// No " | " after price for seller-less result.
-		// Count occurrences of " | " — should only be 1 (between title-site and price)
-		lines := strings.Split(got, "\n")
-		for _, line := range lines {
-			if strings.Contains(line, "1.") {
-				pipeCount := strings.Count(line, " | ")
-				if pipeCount > 1 {
-					t.Errorf("expected at most 1 ' | ' separator without seller, got %d", pipeCount)
-				}
-			}
-		}
-	})
-}
-
-func TestRenderFilteredResultsContent(t *testing.T) {
-	elapsed := 2500 * time.Millisecond
-
-	t.Run("empty results with no total", func(t *testing.T) {
-		got := renderFilteredResultsContent(nil, engine.SearchResult{}, false, elapsed)
-		if !strings.Contains(got, "Sonuç bulunamadı") {
-			t.Error("should show 'Sonuç bulunamadı' for empty results")
-		}
-	})
-
-	t.Run("empty filtered but total > 0", func(t *testing.T) {
-		full := engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book", "Auth", "Sell", 10, 5, 15),
-			},
-		}
-		got := renderFilteredResultsContent(nil, full, false, elapsed)
-		if !strings.Contains(got, "Filtreye uygun sonuç bulunamadı") {
-			t.Error("should show filter-specific no-results message")
-		}
-	})
-
-	t.Run("filtered count less than total", func(t *testing.T) {
-		full := engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book A", "A1", "S1", 10, 5, 15),
-				makeResult("site2.com", "Book B", "A2", "S2", 20, 5, 25),
-				makeResult("site3.com", "Book C", "A3", "S3", 30, 5, 35),
-			},
-		}
-		filtered := full.Results[:1]
-		got := renderFilteredResultsContent(filtered, full, false, elapsed)
-		// Should show "X/Y sonuç gösteriliyor"
-		if !strings.Contains(got, "1/3 sonuç gösteriliyor") {
-			t.Errorf("should show filtered/total count, got:\n%s", got)
-		}
-	})
-
-	t.Run("all results shown", func(t *testing.T) {
-		full := engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book A", "A1", "S1", 10, 5, 15),
-			},
-		}
-		got := renderFilteredResultsContent(full.Results, full, false, elapsed)
-		if !strings.Contains(got, "1 sonuç bulundu") {
-			t.Errorf("should show total count without filter ratio, got:\n%s", got)
-		}
-	})
-
-	t.Run("grouped mode with used and new books", func(t *testing.T) {
-		usedBook := makeResult("site1.com", "Used Book", "A1", "S1", 10, 5, 15)
-		usedBook.Category = scraper.UsedBook
-		newBook := makeResult("site2.com", "New Book", "A2", "S2", 30, 5, 35)
-		newBook.Category = scraper.NewBook
-
-		full := engine.SearchResult{Results: []scraper.BookResult{usedBook, newBook}}
-		got := renderFilteredResultsContent(full.Results, full, true, elapsed)
-		if !strings.Contains(got, "İKİNCİ EL KİTAPLAR") {
-			t.Error("grouped mode should show used books section")
-		}
-		if !strings.Contains(got, "YENİ KİTAPLAR") {
-			t.Error("grouped mode should show new books section")
-		}
-	})
-
-	t.Run("flat mode does not group", func(t *testing.T) {
-		usedBook := makeResult("site1.com", "Used Book", "A1", "S1", 10, 5, 15)
-		usedBook.Category = scraper.UsedBook
-		newBook := makeResult("site2.com", "New Book", "A2", "S2", 30, 5, 35)
-		newBook.Category = scraper.NewBook
-
-		full := engine.SearchResult{Results: []scraper.BookResult{usedBook, newBook}}
-		got := renderFilteredResultsContent(full.Results, full, false, elapsed)
-		if strings.Contains(got, "İKİNCİ EL KİTAPLAR") {
-			t.Error("flat mode should not show section headers")
-		}
-		if strings.Contains(got, "YENİ KİTAPLAR") {
-			t.Error("flat mode should not show section headers")
-		}
-	})
-
-	t.Run("errors are rendered", func(t *testing.T) {
-		full := engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book", "Auth", "Sell", 10, 5, 15),
-			},
-			Errors: []engine.SearchError{
-				{Site: "broken.com", Err: fmt.Errorf("timeout")},
-			},
-		}
-		got := renderFilteredResultsContent(full.Results, full, false, elapsed)
-		if !strings.Contains(got, "broken.com") {
-			t.Error("should show error site name")
-		}
-		if !strings.Contains(got, "timeout") {
-			t.Error("should show error message")
-		}
-	})
-
-	t.Run("elapsed time is shown", func(t *testing.T) {
-		full := engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book", "Auth", "Sell", 10, 5, 15),
-			},
-		}
-		got := renderFilteredResultsContent(full.Results, full, false, elapsed)
-		if !strings.Contains(got, "2.5s") {
-			t.Errorf("should show elapsed time '2.5s', got:\n%s", got)
-		}
-	})
-}
-
-func TestRenderWithScrollbar(t *testing.T) {
-	t.Run("basic rendering", func(t *testing.T) {
-		lines := []string{"line1", "line2", "line3", "line4", "line5"}
-		got := renderWithScrollbar(lines, 5, 0.0)
-		if got == "" {
-			t.Fatal("expected non-empty output")
-		}
-		// Should contain all 5 lines
-		for _, l := range lines {
-			if !strings.Contains(got, l) {
-				t.Errorf("output should contain %q", l)
-			}
-		}
-	})
-
-	t.Run("viewport height limits output", func(t *testing.T) {
-		lines := []string{"line1", "line2", "line3", "line4", "line5"}
-		got := renderWithScrollbar(lines, 3, 0.0)
-		// Should only render first 3 lines
-		if !strings.Contains(got, "line3") {
-			t.Error("should contain line3 (within viewport)")
-		}
-		if strings.Contains(got, "line4") {
-			t.Error("should not contain line4 (outside viewport)")
-		}
-	})
-
-	t.Run("contains scrollbar characters", func(t *testing.T) {
-		lines := make([]string, 20)
-		for i := range lines {
-			lines[i] = fmt.Sprintf("line-%02d", i)
-		}
-		got := renderWithScrollbar(lines, 10, 0.5)
-		// Should contain either thumb (┃) or track (│) characters
-		if !strings.Contains(got, "┃") && !strings.Contains(got, "│") {
-			t.Error("output should contain scrollbar characters")
-		}
-	})
-
-	t.Run("scroll at 0 percent", func(t *testing.T) {
-		lines := make([]string, 20)
-		for i := range lines {
-			lines[i] = fmt.Sprintf("line-%02d", i)
-		}
-		got := renderWithScrollbar(lines, 10, 0.0)
-		// At 0%, thumb should start at position 0
-		outputLines := strings.Split(got, "\n")
-		if len(outputLines) > 0 && !strings.Contains(outputLines[0], "┃") {
-			t.Error("at 0% scroll, first line should have thumb")
-		}
-	})
-
-	t.Run("scroll at 100 percent", func(t *testing.T) {
-		lines := make([]string, 20)
-		for i := range lines {
-			lines[i] = fmt.Sprintf("line-%02d", i)
-		}
-		got := renderWithScrollbar(lines, 10, 1.0)
-		// At 100%, thumb should be at the bottom
-		outputLines := strings.Split(got, "\n")
-		lastLine := outputLines[len(outputLines)-1]
-		if !strings.Contains(lastLine, "┃") {
-			t.Error("at 100% scroll, last line should have thumb")
-		}
-	})
+func newTestModel(events chan engine.Event, total int, flat bool, skipped ...string) Model {
+	m := NewModel(events, total, flat, skipped...)
+	m.width, m.height = 80, 24
+	m.viewport = viewport.New(viewport.WithWidth(80), viewport.WithHeight(10))
+	m.viewportReady = true
+	return m
 }
 
 func TestNewModel(t *testing.T) {
-	eng := engine.NewEngine(nil) // no scrapers for testing
-	ctx := context.Background()
-
-	m := NewModel(eng, engine.SearchOptions{Query: "test query", SearchType: scraper.TitleSearch}, true, ctx)
-
-	if m.searchOpts.Query != "test query" {
-		t.Errorf("expected query 'test query', got %q", m.searchOpts.Query)
+	m := newTestModel(nil, 3, false, "a.com: izin yok")
+	if !m.searching || m.total != 3 || m.flat {
+		t.Errorf("initial state: %+v", m)
 	}
-	if m.searchOpts.SearchType != scraper.TitleSearch {
-		t.Errorf("expected TitleSearch, got %v", m.searchOpts.SearchType)
+	if len(m.skipped) != 1 || m.filterColumn != -1 || m.sortColumn != -1 {
+		t.Errorf("filter/sort defaults: %+v", m)
 	}
-	if !m.grouped {
-		t.Error("expected grouped to be true")
+	if m.openURL == nil {
+		t.Error("default opener missing")
 	}
-	if !m.searching {
-		t.Error("expected searching to be true initially")
+	m.SetOpenURL(func(string) error { return nil })
+	if m.openURL == nil {
+		t.Error("SetOpenURL did not replace the opener")
 	}
-	if m.Quitting {
-		t.Error("expected Quitting to be false initially")
-	}
-	if m.width != 80 {
-		t.Errorf("expected default width 80, got %d", m.width)
-	}
-	if m.height != 24 {
-		t.Errorf("expected default height 24, got %d", m.height)
-	}
-	if m.filterColumn != -1 {
-		t.Errorf("expected default filterColumn -1, got %d", m.filterColumn)
-	}
-	if m.sortColumn != -1 {
-		t.Errorf("expected default sortColumn -1, got %d", m.sortColumn)
-	}
-	if m.sortDirection != 2 {
-		t.Errorf("expected default sortDirection 2, got %d", m.sortDirection)
-	}
-	if m.filterActive {
-		t.Error("expected filterActive to be false initially")
-	}
-	if m.viewportReady {
-		t.Error("expected viewportReady to be false initially")
-	}
-}
-
-func TestNewModel_WithISBNSearch(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-
-	m := NewModel(eng, engine.SearchOptions{Query: "9780134190440", SearchType: scraper.ISBNSearch}, false, ctx)
-
-	if m.searchOpts.SearchType != scraper.ISBNSearch {
-		t.Errorf("expected ISBNSearch, got %v", m.searchOpts.SearchType)
-	}
-	if m.grouped {
-		t.Error("expected grouped to be false")
-	}
-}
-
-func TestReservedLines(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-
-	t.Run("no results, no filter, no sort", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{}
-		got := m.reservedLines()
-		// Base: 3 (header + footer + padding), no cheapest3, no filter, no sort
-		if got != 3 {
-			t.Errorf("expected 3 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with 1 result", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("site1.com", "Book", "Auth", "Sell", 10, 5, 15),
-			},
-		}
-		got := m.reservedLines()
-		// Base 3 + cheapest3 panel (1 title line + 1 card line) = 3 + 2 = 5
-		if got != 5 {
-			t.Errorf("expected 5 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with 3 results", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("s1", "B1", "A1", "S1", 10, 5, 15),
-				makeResult("s2", "B2", "A2", "S2", 20, 5, 25),
-				makeResult("s3", "B3", "A3", "S3", 30, 5, 35),
-			},
-		}
-		got := m.reservedLines()
-		// Base 3 + cheapest3 (1 title + 3 cards) = 3 + 4 = 7
-		if got != 7 {
-			t.Errorf("expected 7 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with 5 results caps at 3 for cheapest panel", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{
-			Results: make([]scraper.BookResult, 5),
-		}
-		for i := range m.results.Results {
-			m.results.Results[i] = makeResult("s", "B", "A", "S", float64(i*10), 5, float64(i*10+5))
-		}
-		got := m.reservedLines()
-		// Base 3 + cheapest3 (1 title + 3 cards) = 3 + 4 = 7
-		if got != 7 {
-			t.Errorf("expected 7 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with active filter adds a line", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{}
-		m.filterActive = true
-		got := m.reservedLines()
-		// Base 3 + filter bar 1 = 4
-		if got != 4 {
-			t.Errorf("expected 4 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with confirmed filter value adds a line", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{}
-		m.filterActive = false
-		m.filterInput.SetValue("go")
-		got := m.reservedLines()
-		// Base 3 + filter indicator 1 = 4
-		if got != 4 {
-			t.Errorf("expected 4 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("with sort indicator adds a line", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{}
-		m.sortColumn = colIdxPrice
-		m.sortDirection = 0
-		got := m.reservedLines()
-		// Base 3 + sort indicator 1 = 4
-		if got != 4 {
-			t.Errorf("expected 4 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("sort direction 2 does not add a line", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{}
-		m.sortColumn = colIdxPrice
-		m.sortDirection = 2
-		got := m.reservedLines()
-		// Base 3 only — sortDirection 2 means default, no indicator
-		if got != 3 {
-			t.Errorf("expected 3 reserved lines, got %d", got)
-		}
-	})
-
-	t.Run("everything active", func(t *testing.T) {
-		m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-		m.results = engine.SearchResult{
-			Results: []scraper.BookResult{
-				makeResult("s1", "B1", "A1", "S1", 10, 5, 15),
-				makeResult("s2", "B2", "A2", "S2", 20, 5, 25),
-				makeResult("s3", "B3", "A3", "S3", 30, 5, 35),
-			},
-		}
-		m.filterActive = true
-		m.sortColumn = colIdxPrice
-		m.sortDirection = 0
-		got := m.reservedLines()
-		// Base 3 + cheapest3 (1+3=4) + filter 1 + sort 1 = 9
-		if got != 9 {
-			t.Errorf("expected 9 reserved lines, got %d", got)
-		}
-	})
-}
-
-func TestModel_View_Quitting(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.Quitting = true
-
-	got := m.View().Content
-	if got != "" {
-		t.Errorf("expected empty string when quitting, got %q", got)
-	}
-}
-
-func TestModel_View_Searching(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "dune", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-	m.startTime = time.Now().Add(-5 * time.Second)
-	m.elapsed = 5 * time.Second
-
-	got := m.View().Content
-	if !strings.Contains(got, "dune") {
-		t.Error("searching view should contain query")
-	}
-	if !strings.Contains(got, "q:") {
-		t.Error("searching view should contain quit help")
-	}
-}
-
-func TestModel_View_WithResults(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = false
-	m.elapsed = 3 * time.Second
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("site.com", "Book A", "Author", "Seller", 50, 10, 60),
-		},
-	}
-	m.width = 200
-	m.height = 50
-	m.viewportReady = true
-	m.refreshViewport()
-
-	got := m.View().Content
-	if !strings.Contains(got, "test") {
-		t.Error("results view should contain query")
-	}
-	if !strings.Contains(got, "En Ucuz 3") {
-		t.Error("results view should contain cheapest 3 panel")
-	}
-}
-
-func TestModel_View_WithFilterActive(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = false
-	m.elapsed = 1 * time.Second
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("site.com", "Book", "Author", "Seller", 50, 10, 60),
-		},
-	}
-	m.width = 200
-	m.height = 50
-	m.viewportReady = true
-	m.filterActive = true
-	m.filterColumn = colIdxTitle
-	m.refreshViewport()
-
-	got := m.View().Content
-	if !strings.Contains(got, "Başlık") {
-		t.Error("filter active view should show column name")
-	}
-}
-
-func TestModel_View_WithConfirmedFilter(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = false
-	m.elapsed = 1 * time.Second
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("site.com", "Book", "Author", "Seller", 50, 10, 60),
-		},
-	}
-	m.width = 200
-	m.height = 50
-	m.viewportReady = true
-	m.filterActive = false
-	m.filterInput.SetValue("test filter")
-	m.refreshViewport()
-
-	got := m.View().Content
-	if !strings.Contains(got, "test filter") {
-		t.Error("confirmed filter view should show filter text")
-	}
-}
-
-func TestModel_View_WithSort(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = false
-	m.elapsed = 1 * time.Second
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("site.com", "Book", "Author", "Seller", 50, 10, 60),
-		},
-	}
-	m.width = 200
-	m.height = 50
-	m.viewportReady = true
-	m.sortColumn = colIdxPrice
-	m.sortDirection = 0
-	m.refreshViewport()
-
-	got := m.View().Content
-	if !strings.Contains(got, "Sıralama") {
-		t.Error("sort active view should show sort indicator")
-	}
-	if !strings.Contains(got, "Fiyat") {
-		t.Error("sort indicator should show column name")
-	}
-}
-
-func TestModel_View_SortDescending(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = false
-	m.elapsed = 1 * time.Second
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("site.com", "Book", "Author", "Seller", 50, 10, 60),
-		},
-	}
-	m.width = 200
-	m.height = 50
-	m.viewportReady = true
-	m.sortColumn = colIdxTitle
-	m.sortDirection = 1
-	m.refreshViewport()
-
-	got := m.View().Content
-	if !strings.Contains(got, "↓") {
-		t.Error("descending sort should show down arrow")
-	}
-}
-
-func TestRenderSearching(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "dune", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-	m.elapsed = 2 * time.Second
-
-	var b strings.Builder
-	m.renderSearching(&b)
-
-	got := b.String()
-	if !strings.Contains(got, "dune") {
-		t.Error("renderSearching should contain query")
-	}
-	if !strings.Contains(got, "Aranıyor") {
-		t.Error("renderSearching should contain 'Aranıyor'")
-	}
-}
-
-func TestRenderTable(t *testing.T) {
-	results := []scraper.BookResult{
-		{
-			Site:       "test.com",
-			Title:      "Test Book",
-			Author:     "Test Author",
-			Seller:     "Test Seller",
-			Price:      50.00,
-			CargoFee:   10.00,
-			TotalPrice: 60.00,
-			URL:        "https://test.com/book",
-			Category:   scraper.NewBook,
-		},
-		{
-			Site:         "site2.com",
-			Title:        "Book 2",
-			Author:       "",
-			Price:        100.00,
-			CargoFee:     0,
-			TotalPrice:   100.00,
-			FreeCargo:    true,
-			LoyaltyNote:  "Premium ücretsiz kargo",
-			CargoUnknown: false,
-			Category:     scraper.NewBook,
-		},
-		{
-			Site:         "site3.com",
-			Title:        "Book 3",
-			Price:        75.00,
-			CargoUnknown: true,
-			TotalPrice:   75.00,
-			Category:     scraper.UsedBook,
-		},
-	}
-
-	var b strings.Builder
-	renderTable(&b, results)
-
-	got := b.String()
-	if !strings.Contains(got, "Site") {
-		t.Error("table should contain header")
-	}
-	if !strings.Contains(got, "Test Book") {
-		t.Error("table should contain book title")
-	}
-	if !strings.Contains(got, "50.00") {
-		t.Error("table should contain price")
-	}
-	if !strings.Contains(got, "Ücretsiz") {
-		t.Error("table should contain free cargo text")
-	}
-	if !strings.Contains(got, "?") {
-		t.Error("table should contain unknown cargo marker")
-	}
-	if !strings.Contains(got, "Premium") {
-		t.Error("table should contain loyalty note")
-	}
-}
-
-func TestRefreshViewport(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("s1", "B1", "A1", "S1", 10, 5, 15),
-			makeResult("s2", "B2", "A2", "S2", 20, 5, 25),
-		},
-	}
-	m.width = 200
-	m.height = 50
-
-	// Initialize viewport properly (like WindowSizeMsg handler does)
-	m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height-m.reservedLines()))
-	m.viewport.SetContent("")
-	m.viewportReady = true
-	m.elapsed = 1 * time.Second
-
-	// Should not panic
-	m.refreshViewport()
-
-	// Verify viewport content was set
-	totalLines := m.viewport.TotalLineCount()
-	if totalLines == 0 {
-		t.Error("viewport should have content after refresh")
-	}
-}
-
-func TestInit(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-
 	cmd := m.Init()
 	if cmd == nil {
-		t.Error("Init should return non-nil command")
+		t.Error("Init should return a command")
+	}
+}
+
+func TestOutcomeName(t *testing.T) {
+	cases := map[scraper.Outcome]string{
+		scraper.Offers: "sonuç", scraper.ConfirmedEmpty: "boş doğrulandı", scraper.NoMatch: "eşleşme yok",
+		scraper.Timeout: "zaman aşımı", scraper.Denied: "erişim reddedildi", scraper.RateLimited: "istek sınırı aşıldı",
+		scraper.LayoutChanged: "sayfa yapısı değişti", scraper.Unverifiable: "doğrulanamadı",
+		scraper.MissingConfig: "yapılandırma eksik", scraper.Failed: "başarısız",
+	}
+	for outcome, want := range cases {
+		if got := OutcomeName(outcome); got != want {
+			t.Errorf("OutcomeName(%s) = %q, want %q", outcome, got, want)
+		}
+	}
+	if got := OutcomeName(scraper.Outcome("nonsense")); got != "bilinmiyor" {
+		t.Errorf("unknown outcome = %q", got)
+	}
+}
+
+func TestCacheLabel(t *testing.T) {
+	cases := map[string]string{"fresh": "taze", "partial": "kısmi", "stale": "eski", "": "canlı", "weird": "canlı"}
+	for c, want := range cases {
+		if got := cacheLabel(c); got != want {
+			t.Errorf("cacheLabel(%q) = %q, want %q", c, got, want)
+		}
+	}
+}
+
+// TestStreamingSelection is the Task 13 contract: a late cheaper offer must not
+// change which listing Enter opens, and filtering removes rows from the panel too.
+func TestStreamingSelection(t *testing.T) {
+	events := make(chan engine.Event, 4)
+	m := newTestModel(events, 3, false)
+	var opened string
+	m.SetOpenURL(func(u string) error { opened = u; return nil })
+
+	b := result("siteb.com", "B", "Dune", 60000, 60000, true)
+	m.applyEvent(engine.Event{Site: "siteb.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{b}})
+
+	a := result("sitea.com", "A", "Dune", 50000, 50000, true)
+	m.applyEvent(engine.Event{Site: "sitea.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{a}})
+
+	if got := m.visible[m.cursor].ID; got != b.ID {
+		t.Fatalf("selection moved to %q after cheaper offer arrived", got)
+	}
+	m.Enter()
+	if opened != b.Offer.URL {
+		t.Fatalf("Enter opened %q, want the still-selected %q", opened, b.Offer.URL)
+	}
+	if len(m.leaders) == 0 || m.leaders[0].ID != a.ID {
+		t.Fatalf("leaders should rank the cheaper offer first: %+v", m.leaders)
+	}
+
+	// Filtering A out removes it from both the table and the panel.
+	m.filterColumn = colIdxSite
+	m.filterInput.SetValue("siteb")
+	m.refreshViewport()
+	if len(m.visible) != 1 || m.visible[0].ID != b.ID {
+		t.Fatalf("filter kept the wrong rows: %+v", m.visible)
+	}
+	for _, ld := range m.leaders {
+		if ld.ID == a.ID {
+			t.Fatal("filtered-out offer still leads the panel")
+		}
+	}
+	m.Enter()
+	if opened != b.Offer.URL {
+		t.Fatalf("Enter after filter opened %q", opened)
+	}
+}
+
+// Unknown totals, stale, unverified and ineligible rows can never win a group;
+// with no eligible row there is no winner instead of a misleading zero.
+func TestLeadersEligibility(t *testing.T) {
+	unknown := result("x.com", "unknown", "Dune", 100, 0, true)
+	unknown.Total = nil
+	stale := result("x.com", "stale", "Dune", 100, 100, false)
+	stale.Stale = true
+	unverified := result("x.com", "unverified", "Dune", 100, 100, false)
+	unverified.Match, unverified.Reason = "unverified", "Baskı doğrulanmadı"
+	sold := result("x.com", "sold", "Dune", 100, 100, false)
+	sold.Reason = "Satın alınabilirlik doğrulanmadı"
+	winner := result("y.com", "winner", "Dune", 300, 300, true)
+
+	events := make(chan engine.Event, 1)
+	m := newTestModel(events, 1, true)
+	m.applyEvent(engine.Event{Site: "x.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{unknown, stale, unverified, sold}})
+	m.applyEvent(engine.Event{Site: "y.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{winner}})
+	if len(m.leaders) != 1 || m.leaders[0].ID != winner.ID {
+		t.Fatalf("leaders = %+v", m.leaders)
+	}
+
+	// A cheaper offer from another comparability group cannot win this group.
+	other := result("z.com", "other", "Dune", 50, 50, true)
+	other.Group = "g2"
+	m.applyEvent(engine.Event{Site: "z.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{other}})
+	if len(m.leaders) != 1 || m.leaders[0].ID != winner.ID {
+		t.Fatalf("cross-group leader: %+v", m.leaders)
+	}
+}
+
+func TestNoWinnerShown(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	bad := result("x.com", "bad", "Dune", 100, 100, false)
+	bad.Total = nil
+	m.applyEvent(engine.Event{Site: "x.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{bad}})
+	m.searching = false
+	if len(m.leaders) != 0 {
+		t.Fatalf("expected no leaders, got %+v", m.leaders)
+	}
+	var b strings.Builder
+	m.renderLeaders(&b)
+	if b.String() != "" {
+		t.Fatalf("panel rendered without a winner: %q", b.String())
+	}
+}
+
+// An event is a per-site replacement, not a delta.
+func TestEventReplacement(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 4), 2, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true), result("s.com", "2", "Dune", 200, 200, true)}})
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "3", "Dune", 300, 300, true)}})
+	if m.rowCount != 1 || len(m.visible) != 1 || m.visible[0].ID != "s.com|3" {
+		t.Fatalf("site rows were appended, not replaced: %+v", m.visible)
+	}
+	if m.received != 2 {
+		t.Fatalf("received = %d", m.received)
+	}
+}
+
+// The browser prompt appears exactly once and persists even when the cloud succeeded.
+func TestBrowserMissingPrompt(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 4), 2, true)
+	ev := engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true, BrowserMissing: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}}
+	m.applyEvent(ev)
+	m.applyEvent(ev)
+	done, _ := m.Update(streamEndMsg{})
+	view := done.(Model).View().Content
+	if n := strings.Count(view, BloodBrowserInstallURL); n != 1 {
+		t.Fatalf("install link shown %d times, want 1", n)
+	}
+	if !strings.Contains(view, "Blood Browser bulunamadı") {
+		t.Error("missing Turkish browser prompt")
+	}
+	if !strings.Contains(view, "Dune") {
+		t.Error("cloud-delivered rows not rendered alongside the prompt")
+	}
+}
+
+func TestSkippedCoveragePersistent(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true, "a.com: robots.txt izin vermiyor", "b.com: yapılandırma yok")
+	m.applyEvent(engine.Event{Site: "c.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("c.com", "1", "Dune", 100, 100, true)}})
+	view := m.View().Content
+	if !strings.Contains(view, "2 kaynak atlandı") {
+		t.Fatalf("partial coverage not shown: %q", view)
+	}
+	if strings.Contains(view, "robots.txt") {
+		t.Fatal("skipped reasons leaked before they were requested")
+	}
+
+	m2, _ := m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	m = m2.(Model)
+	view = m.View().Content
+	if !strings.Contains(view, "robots.txt izin vermiyor") || !strings.Contains(view, "yapılandırma yok") {
+		t.Fatalf("skipped reasons not revealed: %q", view)
+	}
+	if !strings.Contains(view, "2 kaynak atlandı") {
+		t.Fatal("coverage summary disappeared while reasons were shown")
+	}
+}
+
+func TestCoverageWarningsWhileSearching(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 4), 3, true)
+	m.applyEvent(engine.Event{Site: "bad.com", Outcome: scraper.Denied, Reason: "Erişim reddedildi."})
+	m.applyEvent(engine.Event{Site: "part.com", Outcome: scraper.Offers, Complete: false,
+		Results: []offer.Result{result("part.com", "1", "Dune", 100, 100, true)}})
+	m.applyEvent(engine.Event{Site: "warn.com", Outcome: scraper.Offers, Complete: true, Warning: "Önbellek okunamadı; canlı arama yapılıyor.",
+		Results: []offer.Result{result("warn.com", "1", "Dune", 100, 100, true)}})
+	view := m.View().Content
+	for _, want := range []string{"bad.com: erişim reddedildi", "part.com: kapsam tamamlanmadı", "warn.com: Önbellek okunamadı"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view missing %q", want)
+		}
+	}
+	if !strings.Contains(view, "Dune") {
+		t.Error("arriving rows not rendered alongside progress")
+	}
+	if !strings.Contains(view, "3 kaynak") {
+		t.Error("progress counts missing")
+	}
+}
+
+func TestEmptyStates(t *testing.T) {
+	// Filtered to nothing while rows exist.
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}})
+	m.filterColumn = colIdxTitle
+	m.filterInput.SetValue("found nothing")
+	m.refreshViewport()
+	if !strings.Contains(m.View().Content, "Filtreye uygun sonuç bulunamadı") {
+		t.Fatal("filtered-empty message missing")
+	}
+
+	// Covered search with zero offers is not a coverage failure.
+	m2 := newTestModel(make(chan engine.Event, 1), 1, true)
+	m2.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.NoMatch, Complete: true, Reason: "Arama ölçütlerine uyan teklif yok."})
+	done, _ := m2.Update(streamEndMsg{})
+	view := done.(Model).View().Content
+	if !strings.Contains(view, "Arama ölçütlerine uyan teklif bulunamadı") {
+		t.Fatalf("no-results message missing: %q", view)
+	}
+
+	// Zero offers with failed sites is a coverage failure.
+	m3 := newTestModel(make(chan engine.Event, 1), 1, true)
+	m3.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Timeout, Reason: "Zaman aşımı."})
+	done, _ = m3.Update(streamEndMsg{})
+	view = done.(Model).View().Content
+	if !strings.Contains(view, "Kapsam eksik") {
+		t.Fatalf("no-coverage message missing: %q", view)
+	}
+
+	// Zero offers with only skipped sources is also a coverage failure.
+	m4 := newTestModel(make(chan engine.Event, 1), 1, true, "s.com: izin yok")
+	done, _ = m4.Update(streamEndMsg{})
+	if !strings.Contains(done.(Model).View().Content, "Kapsam eksik") {
+		t.Fatalf("skipped-only message missing: %q", done.(Model).View().Content)
+	}
+}
+
+func TestIncompleteNoMatchShowsCoverage(t *testing.T) {
+	m := newTestModel(nil, 2, true)
+	m.applyEvent(engine.Event{Site: "complete.com", Outcome: scraper.NoMatch, Complete: true})
+	m.applyEvent(engine.Event{Site: "partial.com", Outcome: scraper.NoMatch})
+	if view := m.View().Content; !strings.Contains(view, "partial.com: kapsam tamamlanmadı") {
+		t.Fatalf("incomplete coverage missing during search: %q", view)
+	}
+	done, _ := m.Update(streamEndMsg{})
+	view := done.(Model).View().Content
+	if !strings.Contains(view, "Kapsam eksik") || strings.Contains(view, "Arama ölçütlerine uyan teklif bulunamadı") {
+		t.Fatalf("incomplete search looked like a definitive no-match: %q", view)
+	}
+}
+
+func TestSelectionStability(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 4), 3, true)
+	rows := []offer.Result{
+		result("s1.com", "1", "Beta", 300, 300, true),
+		result("s2.com", "2", "Alpha", 200, 200, true),
+		result("s3.com", "3", "Gamma", 100, 100, true),
+	}
+	m.applyEvent(engine.Event{Site: "s1.com", Outcome: scraper.Offers, Complete: true, Results: rows[:1]})
+	m.applyEvent(engine.Event{Site: "s2.com", Outcome: scraper.Offers, Complete: true, Results: rows[1:2]})
+	m.applyEvent(engine.Event{Site: "s3.com", Outcome: scraper.Offers, Complete: true, Results: rows[2:3]})
+	m.moveCursor(1) // select Alpha (s2), index 1 of [Beta, Alpha, Gamma]
+	if m.selectionID != "s2.com|2" {
+		t.Fatalf("selected %q", m.selectionID)
+	}
+
+	// A disappeared row selects the nearest visible row, here still index 1.
+	m.applyEvent(engine.Event{Site: "s2.com", Outcome: scraper.NoMatch, Reason: "Arama ölçütlerine uyan teklif yok."})
+	if m.selectionID == "s2.com|2" || m.cursor >= len(m.visible) {
+		t.Fatalf("disappeared row still selected: %q cursor=%d", m.selectionID, m.cursor)
+	}
+	if m.visible[m.cursor].ID != "s3.com|3" {
+		t.Fatalf("nearest row not selected: %q", m.visible[m.cursor].ID)
+	}
+
+	// Re-adding the site keeps the selection on the still-visible row.
+	m.applyEvent(engine.Event{Site: "s2.com", Outcome: scraper.Offers, Complete: true, Results: rows[1:2]})
+	if m.visible[m.cursor].ID != "s3.com|3" {
+		t.Fatalf("re-added site moved selection: %q", m.visible[m.cursor].ID)
+	}
+	m.sortColumn, m.sortDirection = colIdxTitle, 0
+	m.refreshViewport()
+	if m.visible[m.cursor].ID != "s3.com|3" {
+		t.Fatalf("sort lost selection: %d %+v", m.cursor, ids(m.visible))
+	}
+	resized, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = resized.(Model)
+	if m.visible[m.cursor].ID != "s3.com|3" {
+		t.Fatal("resize lost selection")
+	}
+}
+
+func TestEnterValidatesLinks(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	var opened string
+	m.SetOpenURL(func(u string) error { opened = u; return nil })
+
+	bad := result("s.com", "1", "Dune", 100, 100, true)
+	for _, url := range []string{"", "http://s.com/x", "javascript:alert(1)", "https://" + strings.Repeat("a", 5) + "\x1b]8;;evil", "/relative"} {
+		bad.Offer.URL = url
+		m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{bad}})
+		m.Enter()
+		if opened != "" {
+			t.Fatalf("opened untrusted link %q", url)
+		}
+		if m.notice == "" {
+			t.Fatalf("no Turkish notice for rejected link %q", url)
+		}
+	}
+
+	good := result("s.com", "2", "Dune", 100, 100, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{good}})
+	m.Enter()
+	if opened != good.Offer.URL {
+		t.Fatalf("valid link not opened: %q", opened)
+	}
+}
+
+func TestSanitizeControls(t *testing.T) {
+	if got := clean("a\x1b]8;;x\x1b\\b\x07"); got != "a]8;;x\\b" {
+		t.Fatalf("clean = %q", got)
+	}
+	dirty := result("s.com", "1", "Dune\x1b]8;;http://evil", 100, 100, true)
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true, Results: []offer.Result{dirty}})
+	m.searching = false
+	view := m.View().Content
+	if strings.Contains(view, "\x1b]8;;http://evil") {
+		t.Fatal("untrusted escape sequence reached the terminal")
+	}
+	// The trusted hyperlink is still emitted for the validated listing URL.
+	if !strings.Contains(view, "\x1b]8;;https://s.com/1") {
+		t.Fatal("trusted hyperlink missing")
+	}
+}
+
+func TestGroupingAndFlat(t *testing.T) {
+	new := result("s.com", "1", "Dune", 100, 100, true)
+	used := result("s.com", "2", "Dune", 80, 80, true)
+	used.Offer.Condition = "good"
+	used.Group = "g2"
+	orderable := result("s.com", "3", "Dune", 90, 90, true)
+	orderable.Offer.Availability = "orderable"
+	orderable.Group = "g3"
+	signed := result("s.com", "4", "Dune", 900, 900, true)
+	signed.Offer.Collectible = "signed"
+	signed.Group = "g4"
+
+	m := newTestModel(make(chan engine.Event, 1), 1, false)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{new, used, orderable, signed}})
+	finished, _ := m.Update(streamEndMsg{})
+	m = finished.(Model)
+	view := m.View().Content
+	for _, want := range []string{"yeni • stokta", "iyi • stokta", "siparişe bağlı", "imzalı"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("grouped view missing %q", want)
+		}
+	}
+
+	flat := newTestModel(make(chan engine.Event, 1), 1, true)
+	flat.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{new, used, orderable, signed}})
+	flatFinished, _ := flat.Update(streamEndMsg{})
+	flat = flatFinished.(Model)
+	flatView := flat.View().Content
+	if strings.Contains(flatView, "━━━") {
+		t.Error("flat mode still shows group headings")
+	}
+}
+
+func TestNavigationFollowsGroupedDisplay(t *testing.T) {
+	first := result("s.com", "1", "First new", 100, 100, false)
+	used := result("s.com", "2", "Used copy", 200, 200, false)
+	used.Group, used.Offer.Condition = "g2", "good"
+	nextNew := result("s.com", "3", "Next new", 300, 300, false)
+
+	for _, tt := range []struct {
+		name string
+		flat bool
+		want []offer.Result
+	}{
+		{name: "grouped", want: []offer.Result{first, nextNew, used}},
+		{name: "flat", flat: true, want: []offer.Result{first, used, nextNew}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := newTestModel(nil, 1, tt.flat)
+			var opened string
+			m.SetOpenURL(func(u string) error { opened = u; return nil })
+			m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+				Results: []offer.Result{first, used, nextNew}})
+
+			view := m.viewport.View()
+			last := -1
+			for _, want := range tt.want {
+				pos := strings.Index(view, want.Offer.Title)
+				if pos <= last {
+					t.Errorf("row %q missing or out of order: %q", want.Offer.Title, view)
+				}
+				last = pos
+			}
+			// A short viewport must scroll to keep the selected row in sight.
+			resized, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 4})
+			m = resized.(Model)
+			check := func(want offer.Result) {
+				t.Helper()
+				next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+				m = next.(Model)
+				if opened != want.Offer.URL {
+					t.Errorf("Enter opened %q, want %q", opened, want.Offer.URL)
+				}
+				view := m.viewport.View()
+				for line := range strings.SplitSeq(view, "\n") {
+					if strings.Contains(line, "▸ ") && strings.Contains(line, want.Offer.Title) {
+						return
+					}
+				}
+				t.Errorf("viewport does not show selected row %q: %q", want.Offer.Title, view)
+			}
+			for i, want := range tt.want {
+				if i > 0 {
+					next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+					m = next.(Model)
+				}
+				check(want)
+			}
+			next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+			m = next.(Model)
+			check(tt.want[1])
+		})
+	}
+}
+
+func TestProvisionalLeaders(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 2, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}})
+	if !strings.Contains(m.View().Content, "geçici") {
+		t.Fatal("running search does not mark leaders as provisional")
+	}
+	m.searching = false
+	if strings.Contains(m.View().Content, "geçici") {
+		t.Fatal("finished search still marks leaders as provisional")
+	}
+}
+
+func TestDetails(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	shipping, fees := int64(2999), int64(0)
+	r := result("s.com", "1", "Dune", 51600, 54599, true)
+	r.Offer.Seller = "Kitapçı"
+	r.Offer.Publisher = "İthaki"
+	r.Offer.RawCondition = "Sıfır"
+	r.Offer.ISBN = "9786053754794"
+	r.Offer.Shipping, r.Offer.Fees = &shipping, &fees
+	r.Offer.Dispatch = "1-2 gün"
+	r.Offer.Benefits = []offer.Benefit{{Label: "Kargo bedava", Membership: "prime", Threshold: 15000,
+		FreeShipping: true, Verified: true, ExpiresAt: time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)}}
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Cache: "fresh", Complete: true, Results: []offer.Result{r}})
+	finished, _ := m.Update(streamEndMsg{})
+	m = finished.(Model)
+	withDetails, _ := m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m = withDetails.(Model)
+	view := m.View().Content
+	for _, want := range []string{
+		"Satıcı: s.com — Kitapçı", "Kitap: Dune — Frank Herbert (İthaki)",
+		"Durum: yeni (gördüğü: \"Sıfır\")", "Eşleşme: baskı doğrulandı",
+		"ISBN: 9786053754794", "Kanıt alanları: isbn",
+		"Kontrol: 30.12.2026 12:00 • taze", "Teslim: 1-2 gün",
+		"Fiyat: 516,00₺ • Kargo: 29,99₺ • Ücretler: 0,00₺",
+		"Ödenecek: 545,99₺",
+		"İndirim koşulu: Kargo bedava, üyelik: prime, 150,00₺ üzeri, kargo ücretsiz",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("details missing %q", want)
+		}
+	}
+}
+
+func TestBenefitText(t *testing.T) {
+	got := benefitText(offer.Benefit{Label: "Kargo bedava", Membership: "prime", Threshold: 15000,
+		FreeShipping: true, Verified: true, ExpiresAt: time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC)})
+	want := "Kargo bedava, üyelik: prime, 150,00₺ üzeri, kargo ücretsiz, doğrulandı, süre: 31.01.2027"
+	if got != want {
+		t.Fatalf("benefitText = %q, want %q", got, want)
+	}
+}
+
+func TestDetailsMissingShippingAndStale(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	r := result("s.com", "1", "Dune", 100, 0, false)
+	r.Total = nil
+	r.Reason = "Kargo ücreti doğrulanmadı"
+	old := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	r.Offer.CheckedAt = old
+	r.Stale = true
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Cache: "stale", Complete: true, Results: []offer.Result{r}})
+	finished, _ := m.Update(streamEndMsg{})
+	m = finished.(Model)
+	m.showDetails = true
+	m.syncViewport()
+	view := m.View().Content
+	for _, want := range []string{
+		"Kargo: doğrulanmadı", "Ödenecek: doğrulanmadı", "Neden: Kargo ücreti doğrulanmadı",
+		"01.12.2026 09:30", "eski kayıt",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("stale details missing %q", want)
+		}
+	}
+	if !strings.Contains(view, "eski kayıt sıralamaya girmez") {
+		t.Error("stale rows not marked in the summary")
+	}
+}
+
+func TestTerminalWidths(t *testing.T) {
+	for _, size := range [][2]int{{80, 24}, {40, 12}, {120, 40}} {
+		w, h := size[0], size[1]
+		m := NewModel(make(chan engine.Event, 4), 3, false, "skipped.example: izin yok")
+		sized, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+		m = sized.(Model)
+		m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: false, Warning: "uyarı",
+			Results: []offer.Result{result("s.com", "1", "Uzun Başlık Deneme Kitabı", 123456, 130555, true)}})
+		done, _ := m.Update(streamEndMsg{})
+		m = done.(Model)
+		m.showDetails = true
+		m.showSkipped = true
+		m.syncViewport()
+		view := m.View().Content
+		for i, line := range strings.Split(view, "\n") {
+			if got := lipgloss.Width(line); got > w {
+				t.Errorf("%dx%d: line %d width %d: %q", w, h, i, got, line)
+			}
+		}
+		// Panels crowd out the viewport on short terminals; only taller
+		// terminals must keep the whole view within the screen.
+		if h >= 24 {
+			if lines := countLines(view); lines > h {
+				t.Errorf("%dx%d: view has %d lines, want <= %d", w, h, lines, h)
+			}
+		}
+	}
+}
+
+func TestViewportHeightFromPanels(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}})
+	base := m.viewport.Height()
+	m.showDetails = true
+	m.syncViewport()
+	withDetails := m.viewport.Height()
+	if withDetails >= base {
+		t.Fatalf("viewport height not derived from visible panels: %d -> %d", base, withDetails)
+	}
+}
+
+func TestUpdateKeys(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true), result("s.com", "2", "Dune", 200, 200, true)}})
+
+	if next, _ := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"}); !next.(Model).Quitting {
+		t.Error("q does not quit")
+	}
+	if next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}); !next.(Model).Quitting {
+		t.Error("ctrl+c does not quit")
+	}
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(Model)
+	if m.selectionID != "s.com|2" {
+		t.Fatalf("down did not move selection: %q", m.selectionID)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = next.(Model)
+	if m.selectionID != "s.com|1" {
+		t.Fatalf("up did not move selection: %q", m.selectionID)
+	}
+
+	// Filters and sorting work while the search is still running.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	if !m.filterActive || m.filterColumn != -1 {
+		t.Fatal("/ did not open the all-column filter")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.filterActive {
+		t.Fatal("enter did not confirm the filter")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	m = next.(Model)
+	if !m.filterActive || m.filterColumn != colIdxAuthor {
+		t.Fatalf("column filter key set column %d", m.filterColumn)
+	}
+	m.filterInput.SetValue("dune")
+	m.refreshViewport()
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.filterInput.Value() != "" || m.filterColumn != -1 {
+		t.Fatal("esc did not clear the confirmed filter")
+	}
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+	m = next.(Model)
+	if m.sortColumn != colIdxSite || m.sortDirection != 0 {
+		t.Fatalf("s did not cycle sorting: %d/%d", m.sortColumn, m.sortDirection)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
+	m = next.(Model)
+	if m.sortDirection != 1 {
+		t.Fatalf("S did not flip direction: %d", m.sortDirection)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m = next.(Model)
+	if m.sortColumn != -1 || m.sortDirection != 2 {
+		t.Fatal("r did not reset sorting")
+	}
+}
+
+func TestEnterKeyOpensSelection(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	var opened string
+	m.SetOpenURL(func(u string) error { opened = u; return nil })
+	m.applyEvent(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if opened != "https://s.com/1" {
+		t.Fatalf("enter opened %q", opened)
+	}
+}
+
+func TestStreamEnd(t *testing.T) {
+	events := make(chan engine.Event, 1)
+	events <- engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}}
+	close(events)
+
+	m := newTestModel(events, 1, true)
+	cmd := listenEvents(events)
+	msg := cmd()
+	if ev, ok := msg.(eventMsg); !ok || ev.Site != "s.com" {
+		t.Fatalf("first message: %#v", msg)
+	}
+	if msg := cmd(); msg != (streamEndMsg{}) {
+		t.Fatalf("closed stream: %#v", msg)
+	}
+
+	next, _ := m.Update(eventMsg(engine.Event{Site: "s.com", Outcome: scraper.Offers, Complete: true,
+		Results: []offer.Result{result("s.com", "1", "Dune", 100, 100, true)}}))
+	m = next.(Model)
+	next, _ = m.Update(streamEndMsg{})
+	m = next.(Model)
+	if m.searching {
+		t.Fatal("stream end did not finish the search")
 	}
 }
 
 func TestTickCmd(t *testing.T) {
-	cmd := tickCmd()
-	if cmd == nil {
-		t.Error("tickCmd should return non-nil command")
+	if tickCmd() == nil {
+		t.Error("tickCmd should return a command")
 	}
 }
 
-func TestListenForStatus_ReceivesStatus(t *testing.T) {
-	ch := make(chan engine.SiteStatus, 1)
-	ch <- engine.SiteStatus{Site: "test.com", Status: "done", Count: 5}
-
-	cmd := listenForStatus(ch)
-	msg := cmd()
-
-	status, ok := msg.(siteStatusMsg)
-	if !ok {
-		t.Fatalf("expected siteStatusMsg, got %T", msg)
+func TestApplyFilter(t *testing.T) {
+	rows := []offer.Result{
+		result("kitapyurdu.com", "1", "Dune", 100, 100, true),
+		result("hepsiburada.com", "2", "Solaris", 200, 200, true),
+		result("idefix.com", "3", "Dune", 300, 300, false),
 	}
-	if status.Site != "test.com" {
-		t.Errorf("Site = %q, want %q", status.Site, "test.com")
+	rows[2].Reason = "Kargo ücreti doğrulanmadı"
+
+	if got := applyFilter(rows, "", -1); len(got) != 3 {
+		t.Errorf("empty filter changed rows: %d", len(got))
 	}
-	if status.Count != 5 {
-		t.Errorf("Count = %d, want %d", status.Count, 5)
+	if got := applyFilter(rows, "dune", colIdxTitle); len(got) != 2 {
+		t.Errorf("title filter: %d", len(got))
 	}
-}
-
-func TestListenForStatus_ClosedChannel(t *testing.T) {
-	ch := make(chan engine.SiteStatus)
-	close(ch)
-
-	cmd := listenForStatus(ch)
-	msg := cmd()
-
-	if msg != nil {
-		t.Errorf("expected nil message from closed channel, got %v", msg)
+	if got := applyFilter(rows, "hepsiburada", colIdxSite); len(got) != 1 {
+		t.Errorf("site filter: %d", len(got))
+	}
+	if got := applyFilter(rows, "kargo", -1); len(got) != 1 {
+		t.Errorf("reason matched in all-column filter: %d", len(got))
+	}
+	if got := applyFilter(rows, "1,00", colIdxTotal); len(got) != 1 {
+		t.Errorf("total filter: %d", len(got))
+	}
+	if got := applyFilter(rows, "?", colIdxCargo); len(got) != 3 {
+		t.Errorf("unknown cargo filter: %d", len(got))
 	}
 }
 
-func TestRunSearch(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	ch := make(chan engine.SiteStatus, 10)
+func TestApplySort(t *testing.T) {
+	cheap := result("b.com", "1", "Beta", 100, 100, true)
+	unknown := result("a.com", "2", "Alpha", 500, 0, true)
+	unknown.Total = nil
+	pricey := result("c.com", "3", "Gamma", 900, 900, true)
+	rows := []offer.Result{pricey, unknown, cheap}
 
-	cmd := runSearch(eng, ctx, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, ch)
-	msg := cmd()
-
-	result, ok := msg.(searchDoneMsg)
-	if !ok {
-		t.Fatalf("expected searchDoneMsg, got %T", msg)
+	if got := applySort(rows, -1, 2); len(got) != 3 || got[0].ID != pricey.ID {
+		t.Error("default sort must keep ranking order")
 	}
-
-	// Engine with no scrapers should return empty results
-	if len(result.Results) != 0 {
-		t.Errorf("expected 0 results, got %d", len(result.Results))
+	byTitle := applySort(rows, colIdxTitle, 0)
+	if byTitle[0].ID != unknown.ID || byTitle[2].ID != pricey.ID {
+		t.Errorf("title sort: %+v", ids(byTitle))
 	}
-}
-
-func newTestModel() Model {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, true, ctx)
-	m.searching = false
-	m.elapsed = 2 * time.Second
-	m.width = 200
-	m.height = 50
-	m.results = engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("s1", "B1", "A1", "S1", 10, 5, 15),
-			makeResult("s2", "B2", "A2", "S2", 20, 5, 25),
-		},
+	byTitleDesc := applySort(rows, colIdxTitle, 1)
+	if byTitleDesc[0].ID != pricey.ID {
+		t.Errorf("descending sort: %+v", ids(byTitleDesc))
 	}
-	// Initialize viewport
-	m.viewport = viewport.New(viewport.WithWidth(m.width), viewport.WithHeight(m.height-m.reservedLines()))
-	m.viewport.SetContent("")
-	m.viewportReady = true
-	m.refreshViewport()
-	return m
-}
-
-func TestUpdate_QuitKey(t *testing.T) {
-	m := newTestModel()
-
-	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
-	model := newModel.(Model)
-	if !model.Quitting {
-		t.Error("expected Quitting to be true after 'q' key")
+	byTotal := applySort(rows, colIdxTotal, 0)
+	if byTotal[0].ID != cheap.ID || byTotal[2].ID != unknown.ID {
+		t.Errorf("nil totals must sort last: %+v", ids(byTotal))
 	}
-	if cmd == nil {
-		t.Error("expected non-nil quit command")
+	if &rows[0] == &byTitle[0] && len(rows) > 1 {
+		t.Error("sort must not reorder the input slice")
 	}
 }
 
-func TestUpdate_CtrlCKey(t *testing.T) {
-	m := newTestModel()
-
-	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	model := newModel.(Model)
-	if !model.Quitting {
-		t.Error("expected Quitting to be true after ctrl+c")
+func ids(rows []offer.Result) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID
 	}
-	if cmd == nil {
-		t.Error("expected non-nil quit command")
-	}
+	return out
 }
 
-func TestUpdate_SlashKey_ActivatesFilter(t *testing.T) {
-	m := newTestModel()
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
-	model := newModel.(Model)
-	if !model.filterActive {
-		t.Error("expected filterActive to be true after '/' key")
-	}
-	if model.filterColumn != -1 {
-		t.Errorf("expected filterColumn -1, got %d", model.filterColumn)
-	}
-}
-
-func TestUpdate_NumberKeys_ActivateColumnFilter(t *testing.T) {
-	for _, key := range []rune{'1', '2', '3', '4', '5', '6', '7'} {
-		t.Run(string(key), func(t *testing.T) {
-			m := newTestModel()
-			newModel, _ := m.Update(tea.KeyPressMsg{Code: key, Text: string(key)})
-			model := newModel.(Model)
-			if !model.filterActive {
-				t.Error("expected filterActive to be true")
-			}
-			expectedCol := int(key - '1')
-			if model.filterColumn != expectedCol {
-				t.Errorf("expected filterColumn %d, got %d", expectedCol, model.filterColumn)
-			}
-		})
-	}
-}
-
-func TestUpdate_EscapeKey_PassesThrough(t *testing.T) {
-	// Note: The Update handler uses "escape" string match but tea.KeyEscape produces "esc".
-	// This means the escape key handling branches are currently unreachable in the app code.
-	// This test verifies the escape key falls through to the default handler without crashing.
-	m := newTestModel()
-	m.filterInput.SetValue("test filter")
-	m.filterColumn = colIdxTitle
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	model := newModel.(Model)
-	// Should pass through without clearing filter (since "esc" != "escape")
-	_ = model
-}
-
-func TestUpdate_FilterActive_EscapeKey(t *testing.T) {
-	// Note: tea.KeyEscape.String() returns "esc", but code matches "escape".
-	// This means the escape case falls through to the default handler (textinput update).
-	m := newTestModel()
-	m.filterActive = true
-	m.filterInput.Focus()
-	m.filterInput.SetValue("some text")
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	model := newModel.(Model)
-	// Falls through to default handler - no crash expected
-	_ = model
-}
-
-func TestUpdate_FilterActive_EnterConfirms(t *testing.T) {
-	m := newTestModel()
-	m.filterActive = true
-	m.filterInput.SetValue("confirmed")
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	model := newModel.(Model)
-	if model.filterActive {
-		t.Error("expected filterActive to be false after enter")
-	}
-	// Filter text should be kept
-}
-
-func TestUpdate_FilterActive_CtrlC_Quits(t *testing.T) {
-	m := newTestModel()
-	m.filterActive = true
-
-	newModel, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	model := newModel.(Model)
-	if !model.Quitting {
-		t.Error("expected Quitting after ctrl+c in filter mode")
-	}
-	if cmd == nil {
-		t.Error("expected non-nil quit command")
-	}
-}
-
-func TestUpdate_SortKey_CyclesSortColumns(t *testing.T) {
-	m := newTestModel()
-
-	// First 's' should move from default (-1) to the first sort column
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model := newModel.(Model)
-	if model.sortColumn == -1 {
-		t.Error("sort column should change from default after 's'")
-	}
-	if model.sortDirection != 0 {
-		t.Errorf("expected ascending sort direction, got %d", model.sortDirection)
-	}
-}
-
-func TestUpdate_ShiftSortKey_TogglesDirection(t *testing.T) {
-	m := newTestModel()
-	m.sortColumn = colIdxPrice
-	m.sortDirection = 0
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
-	model := newModel.(Model)
-	if model.sortDirection != 1 {
-		t.Errorf("expected descending sort (1), got %d", model.sortDirection)
-	}
-}
-
-func TestUpdate_ResetKey(t *testing.T) {
-	m := newTestModel()
-	m.sortColumn = colIdxTitle
-	m.sortDirection = 0
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	model := newModel.(Model)
-	if model.sortColumn != -1 {
-		t.Errorf("expected sortColumn -1 after reset, got %d", model.sortColumn)
-	}
-	if model.sortDirection != 2 {
-		t.Errorf("expected sortDirection 2 (none) after reset, got %d", model.sortDirection)
-	}
-}
-
-func TestUpdate_WindowSizeMsg(t *testing.T) {
-	m := newTestModel()
-	m.viewportReady = false
-
-	newModel, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	model := newModel.(Model)
-	if model.width != 120 {
-		t.Errorf("expected width 120, got %d", model.width)
-	}
-	if model.height != 40 {
-		t.Errorf("expected height 40, got %d", model.height)
-	}
-	if !model.viewportReady {
-		t.Error("expected viewportReady to be true after WindowSizeMsg")
-	}
-}
-
-func TestUpdate_WindowSizeMsg_UpdatesExistingViewport(t *testing.T) {
-	m := newTestModel()
-
-	newModel, _ := m.Update(tea.WindowSizeMsg{Width: 150, Height: 60})
-	model := newModel.(Model)
-	if model.width != 150 {
-		t.Errorf("expected width 150, got %d", model.width)
-	}
-	if model.viewport.Width() != 150 {
-		t.Errorf("expected viewport width 150, got %d", model.viewport.Width())
-	}
-}
-
-func TestUpdate_SearchStartMsg(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-
-	newModel, cmd := m.Update(searchStartMsg{})
-	model := newModel.(Model)
-	if !model.searching {
-		t.Error("expected searching to be true after searchStartMsg")
-	}
-	if cmd == nil {
-		t.Error("expected non-nil command after searchStartMsg")
-	}
-}
-
-func TestUpdate_SearchDoneMsg(t *testing.T) {
-	m := newTestModel()
-	m.searching = true
-	m.startTime = time.Now().Add(-3 * time.Second)
-
-	results := engine.SearchResult{
-		Results: []scraper.BookResult{
-			makeResult("s1", "B1", "A1", "S1", 10, 5, 15),
-		},
-	}
-
-	newModel, _ := m.Update(searchDoneMsg(results))
-	model := newModel.(Model)
-	if model.searching {
-		t.Error("expected searching to be false after searchDoneMsg")
-	}
-	if len(model.results.Results) != 1 {
-		t.Errorf("expected 1 result, got %d", len(model.results.Results))
-	}
-}
-
-func TestUpdate_SiteStatusMsg(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-	ch := make(chan engine.SiteStatus, 10)
-	m.statusCh = ch
-
-	status := engine.SiteStatus{Site: "test.com", Status: "done", Count: 5}
-	newModel, cmd := m.Update(siteStatusMsg(status))
-	model := newModel.(Model)
-	if s, ok := model.statuses["test.com"]; ok {
-		if s.Status != "done" {
-			t.Errorf("expected status 'done', got %q", s.Status)
+func TestFormatTRY(t *testing.T) {
+	cases := map[int64]string{0: "0,00₺", 51600: "516,00₺", 5: "0,05₺", 130555: "1305,55₺", -100: "-1,00₺"}
+	for in, want := range cases {
+		if got := fmtTRY(in); got != want {
+			t.Errorf("fmtTRY(%d) = %q, want %q", in, got, want)
 		}
-	} else {
-		t.Error("expected test.com status to be recorded")
-	}
-	if cmd == nil {
-		t.Error("expected non-nil command to listen for more statuses")
 	}
 }
 
-func TestUpdate_SiteStatusMsg_NilChannel(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-	m.statusCh = nil
-
-	status := engine.SiteStatus{Site: "test.com", Status: "done", Count: 5}
-	_, cmd := m.Update(siteStatusMsg(status))
-	if cmd != nil {
-		t.Error("expected nil command when statusCh is nil")
+func TestTruncate(t *testing.T) {
+	if got := truncate("Dune", 10); got != "Dune" {
+		t.Errorf("short string changed: %q", got)
+	}
+	if got := truncate("Dune Çöl Savaşı", 8); got != "Dune Çö…" {
+		t.Errorf("truncated: %q", got)
+	}
+	if got := truncate("Dune", 0); got != "" {
+		t.Errorf("zero width: %q", got)
 	}
 }
 
-func TestUpdate_TickMsg_WhileSearching(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-	m.startTime = time.Now().Add(-2 * time.Second)
-
-	newModel, cmd := m.Update(tickMsg(time.Now()))
-	model := newModel.(Model)
-	if model.elapsed < 2*time.Second {
-		t.Error("expected elapsed to be updated")
+func TestPadHelpers(t *testing.T) {
+	if got := padRight("ab", 4); got != "ab  " {
+		t.Errorf("padRight: %q", got)
 	}
-	if cmd == nil {
-		t.Error("expected non-nil command to schedule next tick")
+	if got := padLeft("516,00₺", 9); got != "  516,00₺" {
+		t.Errorf("padLeft: %q", got)
+	}
+	if got := padRight("abcdef", 3); got != "abcdef" {
+		t.Errorf("padRight overflow trimmed: %q", got)
 	}
 }
 
-func TestUpdate_TickMsg_NotSearching(t *testing.T) {
-	m := newTestModel()
-
-	_, cmd := m.Update(tickMsg(time.Now()))
-	if cmd != nil {
-		t.Error("expected nil command when not searching")
+func TestHyperlink(t *testing.T) {
+	got := hyperlink("https://s.com/1", "Dune")
+	if !strings.HasPrefix(got, "\x1b]8;;https://s.com/1\x1b\\") || !strings.HasSuffix(got, "Dune\x1b]8;;\x1b\\") {
+		t.Errorf("hyperlink = %q", got)
 	}
 }
 
-func TestUpdate_SpinnerUpdate_WhileSearching(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-
-	// Send a spinner tick message
-	_, cmd := m.Update(m.spinner.Tick())
-	// Should return a command (spinner will schedule its next tick)
-	_ = cmd // just checking it doesn't panic
-}
-
-func TestUpdate_FilterActive_TypesText(t *testing.T) {
-	m := newTestModel()
-	m.filterActive = true
-	m.filterInput.Focus()
-
-	// Send a character key
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	model := newModel.(Model)
-	// The filter should still be active
-	if !model.filterActive {
-		t.Error("expected filterActive to still be true")
+func TestRenderWithScrollbar(t *testing.T) {
+	lines := []string{"a", "b", "c", "d"}
+	got := renderWithScrollbar(lines, 2, 0.5)
+	out := strings.Split(got, "\n")
+	if len(out) != 2 {
+		t.Fatalf("scrollbar output lines = %d", len(out))
+	}
+	for _, line := range out {
+		if !strings.Contains(line, "│") && !strings.Contains(line, "┃") {
+			t.Errorf("line without scrollbar: %q", line)
+		}
 	}
 }
 
-func TestUpdate_SlashKey_DuringSearch_Ignored(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
-	model := newModel.(Model)
-	if model.filterActive {
-		t.Error("filter should not activate during search")
+func TestTableColsFit(t *testing.T) {
+	for _, w := range []int{200, 120, 80, 60, 40} {
+		c := tableCols(w)
+		if c.width() > w-4 {
+			t.Errorf("width %d: columns %d exceed budget", w, c.width())
+		}
+	}
+	full := tableCols(200)
+	if !full.hasAuthor || !full.hasNote || !full.hasRel {
+		t.Error("wide terminal dropped informative columns")
 	}
 }
 
-func TestUpdate_SortKey_DuringSearch_Ignored(t *testing.T) {
-	eng := engine.NewEngine(nil)
-	ctx := context.Background()
-	m := NewModel(eng, engine.SearchOptions{Query: "test", SearchType: scraper.TitleSearch}, false, ctx)
-	m.searching = true
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	model := newModel.(Model)
-	if model.sortColumn != -1 {
-		t.Error("sort should not activate during search")
+func TestViewQuitting(t *testing.T) {
+	m := newTestModel(make(chan engine.Event, 1), 1, true)
+	m.Quitting = true
+	if m.View().Content != "" {
+		t.Fatal("quitting view is not empty")
 	}
-}
-
-func TestUpdate_ShiftS_NoSortColumn_Ignored(t *testing.T) {
-	m := newTestModel()
-	m.sortColumn = -1
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
-	model := newModel.(Model)
-	// Should remain at default
-	if model.sortColumn != -1 {
-		t.Error("shift+S with no sort column should be ignored")
-	}
-}
-
-func TestUpdate_ShiftS_CyclesToNone(t *testing.T) {
-	m := newTestModel()
-	m.sortColumn = colIdxPrice
-	m.sortDirection = 1 // descending
-
-	// Next cycle should be direction=2 (none), which resets sortColumn to -1
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: 'S', Text: "S"})
-	model := newModel.(Model)
-	if model.sortDirection != 2 {
-		t.Errorf("expected sortDirection 2, got %d", model.sortDirection)
-	}
-	if model.sortColumn != -1 {
-		t.Errorf("expected sortColumn -1 when direction is none, got %d", model.sortColumn)
-	}
-}
-
-func TestUpdate_EscapeKey_NoFilter_NoOp(t *testing.T) {
-	m := newTestModel()
-	// No filter set
-
-	newModel, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	model := newModel.(Model)
-	// Should be a no-op; pass through to viewport
-	_ = model
-}
-
-func TestUpdate_ViewportScroll_AfterSearch(t *testing.T) {
-	m := newTestModel()
-
-	// Delegate a down arrow to viewport
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	_ = cmd // just verify no panic
 }

@@ -1,8 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/spf13/cobra"
 )
@@ -19,12 +22,8 @@ var rootCmd = &cobra.Command{
 	Long: `trbooksearch - Türkiye'deki kitap sitelerinde arama yaparak
 ikinci el ve yeni kitap fiyatlarını karşılaştırmanızı sağlar.
 
-Desteklenen siteler:
-  İkinci El: nadirkitap.com
-  Yeni:      kitapyurdu.com, trendyol.com, hepsiburada.com, amazon.com.tr
-
-Firecrawl ile ek siteler (--firecrawl):
-  İkinci El: letgo.com, dolap.com, gardrops.com
+Kaynakların destek durumu, erişim izinleri ve gereken kurulumlar için:
+  trbooksearch doctor
 
 Firecrawl API anahtarını ayarlamak için:
   trbooksearch set-api-key <anahtar>`,
@@ -41,7 +40,10 @@ func init() {
 }
 
 func Execute() {
-	if err := rootCmd.Execute(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := rootCmd.ExecuteContext(ctx)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
