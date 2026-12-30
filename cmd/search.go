@@ -130,7 +130,7 @@ func runSearch(cmd *cobra.Command, args []string) error {
 	var active []scraper.Adapter
 	var skipped []string
 	for _, s := range selected {
-		if a := byDomain[s.Domain]; a != nil && s.Eligible(flagSites != "") {
+		if a := byDomain[s.Domain]; a != nil && s.Eligible() {
 			active = append(active, a)
 		} else if flagSites != "" {
 			skipped = append(skipped, s.Domain+": "+s.Evidence)

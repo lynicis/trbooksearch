@@ -23,9 +23,10 @@ HTTP searches need neither a browser nor a paid account. An ambiguous page may r
 `doctor` lists the support assessment, its date and the latest check separately. It can contact enabled sources. Use `doctor --sites bkmkitap.com` to narrow the probe. A successful connection alone does not verify a book offer.
 
 - **BKM Kitap:** partial coverage for reader-initiated public search. The search page can establish an ISBN and selling price, not necessarily shipping, fees or every page of results. This is not a commercial data feed.
-- **Other bookstores, marketplaces and second-hand sites:** assessed, not enabled for live search. The [21-source study](docs/plans/2026-12-30-source-feasibility.md) records the evidence and blockers. Offline parser tests are not live access. No marketplace or second-hand comparison is currently verified.
+- **11 experimental providers:** enabled by default in `search` and `doctor`. A provider may still deny access, require Blood Browser or return a layout the adapter cannot read. The [21-source study](docs/plans/2026-12-30-source-feasibility.md) records access limitations; enabling an adapter does not verify access or imply third-party permission.
+- **9 assessment-only sites:** no search adapter; `doctor` reports their assessment without making a request.
 
-`--sites` selects comma-separated domains, `--exclude` takes precedence. Neither overrides a restriction. Supported and partial sources run by default; experimental sources require explicit selection. Restricted, unavailable and inactive sources are never queried. An inaccessible page is not an empty result.
+`--sites` selects comma-separated domains, `--exclude` takes precedence. An inaccessible page is not an empty result.
 
 ## Compare offers
 

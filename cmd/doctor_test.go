@@ -100,7 +100,7 @@ func TestDoctor(t *testing.T) {
 	for _, p := range probes {
 		sources = append(sources, p.Source())
 	}
-	restricted, _ := sites.Lookup("kitapyurdu.com")
+	restricted, _ := sites.Lookup("kitapsec.com")
 	cloud := doctorSource("cloud.example", scraper.Supported)
 	cloud.Cloud = true
 	sources = append(sources, restricted, cloud)
@@ -117,20 +117,20 @@ func TestDoctor(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 	recorded := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
-	if err := store.Record(ctx, cache.Check{Site: "kitapyurdu.com", Method: "http", Outcome: scraper.Denied, CheckedAt: recorded, SupportCheckedAt: restricted.CheckedAt, Duration: 2 * time.Second}); err != nil {
+	if err := store.Record(ctx, cache.Check{Site: restricted.Domain, Method: "http", Outcome: scraper.Denied, CheckedAt: recorded, SupportCheckedAt: restricted.CheckedAt, Duration: 2 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	saved := savedChecks(ctx, store, sources)
-	if _, ok := saved["kitapyurdu.com"]; !ok {
+	if _, ok := saved[restricted.Domain]; !ok {
 		t.Fatal("saved check missing")
 	}
 
 	t.Setenv("DOCTOR_PROXY_URL", "socks5://user:secret-pass@proxy.example:1080")
 	cfg := config.Config{
 		Firecrawl: config.FirecrawlConfig{APIKey: "test-key-123", APIURL: "https://api.firecrawl.dev"},
-		Sites:     map[string]config.SiteConfig{"kitapyurdu.com": {Proxy: "required", URLEnv: "DOCTOR_PROXY_URL"}},
+		Sites:     map[string]config.SiteConfig{restricted.Domain: {Proxy: "required", URLEnv: "DOCTOR_PROXY_URL"}},
 	}
-	report := doctorSources(sources, events, saved, false) + "\n" + doctorAccess(cfg, sources, nil, false, false, "missing")
+	report := doctorSources(sources, events, saved) + "\n" + doctorAccess(cfg, sources, nil, false, "missing")
 
 	// Support level is an assessment; this run's outcome is separate evidence.
 	for _, want := range []string{
@@ -156,7 +156,7 @@ func TestDoctor(t *testing.T) {
 	}
 
 	// Explicit paid-provider consent changes the report, never the call count here.
-	if consent := doctorAccess(cfg, sources, nil, true, false, "ok"); !strings.Contains(consent, "onay verildi; 1 uygun kaynak") {
+	if consent := doctorAccess(cfg, sources, nil, true, "ok"); !strings.Contains(consent, "onay verildi; 1 uygun kaynak") {
 		t.Errorf("cloud consent line: %s", consent)
 	}
 
@@ -176,7 +176,7 @@ func TestDoctor(t *testing.T) {
 func TestDoctorProxyConfigRedaction(t *testing.T) {
 	const invalidName = "https://user:global-secret@proxy.example:443"
 	cfg := config.Config{Proxy: config.ProxyConfig{Enabled: true, URLEnv: invalidName}}
-	report := doctorAccess(cfg, nil, nil, false, false, "ok")
+	report := doctorAccess(cfg, nil, nil, false, "ok")
 	if !strings.Contains(report, "url_env geçerli bir ortam değişkeni adı olmalı") ||
 		strings.Contains(report, "global-secret") || strings.Contains(report, "proxy.example") {
 		t.Fatalf("invalid setting was not diagnosed safely: %s", report)
@@ -185,7 +185,7 @@ func TestDoctorProxyConfigRedaction(t *testing.T) {
 	const name = "DOCTOR_INVALID_PROXY"
 	t.Setenv(name, "https://user:value-secret@proxy.example:65536")
 	cfg.Proxy.URLEnv = name
-	report = doctorAccess(cfg, nil, nil, false, false, "ok")
+	report = doctorAccess(cfg, nil, nil, false, "ok")
 	if !strings.Contains(report, name+": geçersiz proxy adresi") ||
 		strings.Contains(report, "value-secret") || strings.Contains(report, "proxy.example") {
 		t.Fatalf("invalid URL was not diagnosed safely: %s", report)
@@ -199,7 +199,7 @@ func TestDoctorReportsExercisedOptionalProxy(t *testing.T) {
 	source := doctorSource("allowed.example", scraper.Supported)
 	report := doctorAccess(cfg, []scraper.Source{source}, map[string]string{
 		source.Domain: proxyProbeLine("http-proxy", scraper.MissingConfig, true),
-	}, false, false, "ok")
+	}, false, "ok")
 	if !strings.Contains(report, "allowed.example: Canlı proxy: kimlik doğrulaması reddedildi · http-proxy") ||
 		strings.Contains(report, "denenmedi") || strings.Contains(report, "proxy-secret") || strings.Contains(report, "proxy.example") {
 		t.Fatalf("unexpected proxy assessment: %s", report)
@@ -269,21 +269,30 @@ func TestProbeAdapters(t *testing.T) {
 	adapters := []scraper.Adapter{partial, experimental, trapped}
 	sources := []scraper.Source{partial.Source(), experimental.Source(), trapped.Source()}
 
-	if got := probeAdapters(sources, false, adapters); len(got) != 1 || got[0].Source().Domain != "partial.example" {
-		t.Fatalf("implicit probes: %v", got)
-	}
-	if got := probeAdapters(sources, true, adapters); len(got) != 2 {
-		t.Fatalf("explicit probes: %v", got)
+	got := probeAdapters(sources, adapters)
+	if len(got) != 2 || got[0].Source().Domain != "partial.example" || got[1].Source().Domain != "lab.example" {
+		t.Fatalf("eligible probes: %v", got)
 	}
 
-	// Current catalog: only BKM Kitap is enabled; restrictions are never contacted.
 	all, err := selectSources("", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := probeAdapters(all, false, sites.Adapters())
-	if len(got) != 1 || got[0].Source().Domain != "bkmkitap.com" {
-		t.Fatalf("default catalog probes: %v", got)
+	got = probeAdapters(all, sites.Adapters())
+	want := map[string]bool{
+		"bkmkitap.com": true, "kitapyurdu.com": true, "dr.com.tr": true, "pandora.com.tr": true,
+		"idefix.com": true, "amazon.com.tr": true, "trendyol.com": true, "hepsiburada.com": true,
+		"nadirkitap.com": true, "letgo.com": true, "dolap.com": true, "gardrops.com": true,
+	}
+	for _, a := range got {
+		domain := a.Source().Domain
+		if !want[domain] {
+			t.Errorf("unexpected or duplicate probe: %s", domain)
+		}
+		delete(want, domain)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing default probes: %v", want)
 	}
 }
 

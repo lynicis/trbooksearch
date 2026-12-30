@@ -19,7 +19,7 @@ func releaseEvidence(catalog []scraper.Source, adapters []scraper.Adapter, categ
 		if s.Support != scraper.Supported && s.Support != scraper.Partial {
 			continue
 		}
-		if !s.Eligible(false) || s.CheckedAt.IsZero() || s.Evidence == "" || !slices.ContainsFunc(adapters, func(a scraper.Adapter) bool { return a.Source().Domain == s.Domain }) {
+		if !s.Eligible() || s.CheckedAt.IsZero() || s.Evidence == "" || !slices.ContainsFunc(adapters, func(a scraper.Adapter) bool { return a.Source().Domain == s.Domain }) {
 			return fmt.Errorf("missing permission, evidence or parser for %s", s.Domain)
 		}
 		verified[s.Category] = true

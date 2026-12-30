@@ -76,7 +76,7 @@ func (r *Router) Fetch(ctx context.Context, req Request) (Page, error) {
 	defer cancel()
 
 	allowedMethod := req.Render && req.Source.Render || !req.Render && req.Source.HTTP
-	if !req.Source.Eligible(true) || !allowedMethod {
+	if !req.Source.Eligible() || !allowedMethod {
 		return Page{}, &FetchError{Outcome: Denied}
 	}
 	target, err := parseStoreURL(req.URL, req.Source)

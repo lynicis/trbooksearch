@@ -45,7 +45,7 @@ func (e *Engine) Search(ctx context.Context, q offer.Query) <-chan Event {
 				return
 			}
 			events <- ev
-			if e.store != nil && ev.Cache != "fresh" && a.Source().Eligible(true) {
+			if e.store != nil && ev.Cache != "fresh" && a.Source().Eligible() {
 				check := cache.Check{
 					Site: ev.Site, Method: ev.Method, Outcome: ev.Outcome, Reason: ev.Reason,
 					CheckedAt: time.Now(), SupportCheckedAt: a.Source().CheckedAt, Duration: ev.Duration,
@@ -61,7 +61,7 @@ func (e *Engine) Search(ctx context.Context, q offer.Query) <-chan Event {
 func (e *Engine) searchSite(ctx context.Context, a scraper.Adapter, q offer.Query, deadline time.Time) Event {
 	source := a.Source()
 	ev := Event{Site: source.Domain, CheckedAt: time.Now()}
-	if !source.Eligible(true) {
+	if !source.Eligible() {
 		ev.Outcome = scraper.Denied
 		ev.Reason = source.Evidence
 		return ev

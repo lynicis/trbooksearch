@@ -41,17 +41,14 @@ type Source struct {
 	MaxConcurrent                    int
 }
 
-// Eligible reports whether the source can take part in a reader's search.
-// Explicit selection allows experiments; it never overrides permission.
-func (s Source) Eligible(explicit bool) bool {
+// Eligible reports whether the application enables this source for reader searches.
+func (s Source) Eligible() bool {
 	if !s.Permitted || !s.Implemented {
 		return false
 	}
 	switch s.Support {
-	case Supported, Partial:
+	case Supported, Partial, Experimental:
 		return true
-	case Experimental:
-		return explicit
 	default:
 		return false
 	}

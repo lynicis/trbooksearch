@@ -64,8 +64,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("yapılandırma okunamadı; config.yaml dosyasını kontrol edin")
 	}
-	explicit := strings.TrimSpace(doctorSites) != ""
-	probes := probeAdapters(sources, explicit, sites.Adapters())
+	probes := probeAdapters(sources, sites.Adapters())
 	store := openCache(cmd)
 	if store != nil {
 		defer func() { _ = store.Close() }()
@@ -91,21 +90,20 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	}
 	saved := savedChecks(ctx, store, sources)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s\n%s\n",
-		doctorSources(sources, events, saved, explicit),
-		doctorAccess(cfg, sources, proxyChecks, doctorFirecrawl, explicit, bloodStatus()))
+		doctorSources(sources, events, saved),
+		doctorAccess(cfg, sources, proxyChecks, doctorFirecrawl, bloodStatus()))
 	return nil
 }
 
-// probeAdapters keeps only sources the current policy allows contacting:
-// experiments need explicit --sites selection and restrictions are never probed.
-func probeAdapters(sources []scraper.Source, explicit bool, adapters []scraper.Adapter) []scraper.Adapter {
+// probeAdapters keeps only enabled sources with an adapter.
+func probeAdapters(sources []scraper.Source, adapters []scraper.Adapter) []scraper.Adapter {
 	byDomain := make(map[string]scraper.Adapter, len(adapters))
 	for _, a := range adapters {
 		byDomain[a.Source().Domain] = a
 	}
 	var probes []scraper.Adapter
 	for _, s := range sources {
-		if a := byDomain[s.Domain]; a != nil && s.Eligible(explicit) {
+		if a := byDomain[s.Domain]; a != nil && s.Eligible() {
 			probes = append(probes, a)
 		}
 	}
@@ -137,7 +135,7 @@ func savedChecks(ctx context.Context, store *cache.Store, sources []scraper.Sour
 	return saved
 }
 
-func doctorSources(sources []scraper.Source, events map[string]engine.Event, saved map[string]cache.Check, explicit bool) string {
+func doctorSources(sources []scraper.Source, events map[string]engine.Event, saved map[string]cache.Check) string {
 	var b strings.Builder
 	b.WriteString("Kaynaklar:")
 	for _, s := range sources {
@@ -149,7 +147,7 @@ func doctorSources(sources []scraper.Source, events map[string]engine.Event, sav
 				b.WriteString("\n    Uyarı: " + ev.Warning)
 			}
 		} else {
-			fmt.Fprintf(&b, "\n    Canlı deneme yok: %s", noProbeReason(s, explicit))
+			fmt.Fprintf(&b, "\n    Canlı deneme yok: %s", noProbeReason(s))
 			if check, ok := saved[s.Domain]; ok {
 				fmt.Fprintf(&b, "\n    Son kayıt: %s · %s · %s",
 					tui.OutcomeName(check.Outcome), methodLabel(check.Method), check.CheckedAt.Format(doctorTime))
@@ -161,7 +159,7 @@ func doctorSources(sources []scraper.Source, events map[string]engine.Event, sav
 	}
 	if len(events) == 0 {
 		reason := ""
-		if !slices.ContainsFunc(sources, func(s scraper.Source) bool { return s.Eligible(explicit) }) {
+		if !slices.ContainsFunc(sources, scraper.Source.Eligible) {
 			reason = ": izinli ve hazır kaynak yok"
 		}
 		b.WriteString("\nCanlı doğrulama yapılmadı" + reason + ".")
@@ -178,7 +176,7 @@ func probeLine(ev engine.Event) string {
 	return line
 }
 
-func noProbeReason(s scraper.Source, explicit bool) string {
+func noProbeReason(s scraper.Source) string {
 	switch s.Support {
 	case scraper.Restricted:
 		return "kısıtlı; izin gerekli"
@@ -186,11 +184,6 @@ func noProbeReason(s scraper.Source, explicit bool) string {
 		return "çalışan erişim yolu doğrulanmadı"
 	case scraper.Inactive:
 		return "etkin mağaza yok"
-	case scraper.Experimental:
-		if !explicit {
-			return "deneysel; --sites ile açıkça seçilmeli"
-		}
-		return "deneysel"
 	}
 	switch {
 	case !s.Permitted:
@@ -246,7 +239,7 @@ func formatDuration(d time.Duration) string {
 	return strings.Replace(seconds, ".", ",", 1) + " sn"
 }
 
-func doctorAccess(cfg config.Config, sources []scraper.Source, proxyChecks map[string]string, cloudConsent, explicit bool, browser string) string {
+func doctorAccess(cfg config.Config, sources []scraper.Source, proxyChecks map[string]string, cloudConsent bool, browser string) string {
 	const notTested = "Canlı proxy: denenmedi."
 	lines := []string{"Erişim:", "  " + browserLine(browser)}
 	if cfg.Proxy.Enabled {
@@ -294,7 +287,7 @@ func doctorAccess(cfg config.Config, sources []scraper.Source, proxyChecks map[s
 
 	cloud := 0
 	for _, s := range sources {
-		if s.Cloud && s.Eligible(explicit) {
+		if s.Cloud && s.Eligible() {
 			cloud++
 		}
 	}

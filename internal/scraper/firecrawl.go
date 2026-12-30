@@ -79,7 +79,7 @@ type firecrawlResponse struct {
 // Fetch makes one authorized provider attempt. The router owns fallback and retries.
 func (fc *FirecrawlClient) Fetch(ctx context.Context, req Request) (Page, error) {
 	page := Page{Method: "firecrawl"}
-	if !req.Source.Cloud || !req.Source.Eligible(true) || req.proxyURL != "" {
+	if !req.Source.Cloud || !req.Source.Eligible() || req.proxyURL != "" {
 		return page, &FetchError{Outcome: Denied}
 	}
 	if fc.apiKey == "" || fc.endpoint == "" {

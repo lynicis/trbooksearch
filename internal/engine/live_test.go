@@ -27,7 +27,7 @@ func TestLiveSources(t *testing.T) {
 	for domain := range strings.SplitSeq(allow, ",") {
 		domain = strings.TrimSpace(domain)
 		i := slices.IndexFunc(available, func(a scraper.Adapter) bool { return a.Source().Domain == domain })
-		if i < 0 || !available[i].Source().Eligible(true) || seen[domain] {
+		if i < 0 || !available[i].Source().Eligible() || seen[domain] {
 			t.Fatalf("unknown, duplicate or ineligible domain: %q", domain)
 		}
 		seen[domain] = true
