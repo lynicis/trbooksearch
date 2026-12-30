@@ -14,16 +14,13 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-func makeResult(site, title, author, seller string, price, cargo, total float64) scraper.BookResult {
-	return scraper.BookResult{
-		Site:       site,
-		Title:      title,
-		Author:     author,
-		Seller:     seller,
-		Price:      price,
-		CargoFee:   cargo,
-		TotalPrice: total,
-		URL:        fmt.Sprintf("https://%s/%s", site, strings.ReplaceAll(title, " ", "-")),
+func listing(site, id, title string, price int64) offer.Offer {
+	return offer.Offer{
+		Site: site, ListingID: id, Title: title, Author: "Frank Herbert",
+		URL: "https://" + site + "/" + id, Price: price,
+		Format: "physical", Condition: "new", Collectible: "ordinary", Availability: "in-stock",
+		CheckedAt: time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC),
+		Evidence:  map[string]string{"isbn": "isbn"},
 	}
 }
 

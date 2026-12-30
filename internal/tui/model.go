@@ -33,7 +33,22 @@ type Model struct {
 	start     time.Time
 	elapsed   time.Duration
 
-	// Filter state
+	order  []string // sites in arrival order
+	rows   map[string][]offer.Result
+	status map[string]engine.Event
+
+	browserMissing bool
+
+	selectionID string
+	cursor      int
+	showDetails bool
+	showSkipped bool
+	notice      string
+
+	visible []offer.Result // filtered and sorted snapshot
+	leaders []offer.Result
+	rowLine []int // content line of each visible row
+
 	filterActive bool
 	filterInput  textinput.Model
 	filterColumn int // -1 = all columns
@@ -51,11 +66,19 @@ type Model struct {
 	openURL func(string) error
 }
 
-// NewModel creates a new TUI model ready for tea.NewProgram.
-func NewModel(eng *engine.Engine, opts engine.SearchOptions, grouped bool, ctx context.Context) Model {
-	s := spinner.New()
-	s.Spinner = spinner.Dot
-	s.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("205"))
+// NewModel creates a model that renders one event stream. total is the number
+// of attempted sites; each skipped entry is a "site: reason" coverage note.
+func NewModel(events <-chan engine.Event, total int, flat bool, skipped ...string) Model {
+	return Model{
+		events: events, total: total, flat: flat, skipped: skipped,
+		searching: true, start: time.Now(),
+		rows:    make(map[string][]offer.Result),
+		status:  make(map[string]engine.Event),
+		spinner: spinner.New(), filterInput: textinput.New(),
+		filterColumn: -1, sortColumn: -1, sortDirection: 2,
+		openURL: openListing,
+	}
+}
 
 // SetOpenURL replaces the listing opener so Enter can be exercised without launching a browser.
 func (m *Model) SetOpenURL(fn func(string) error) { m.openURL = fn }

@@ -48,14 +48,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.updateKey(msg)
 
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-
-		vpHeight := m.height - m.reservedLines()
-		if vpHeight < 1 {
-			vpHeight = 1
-		}
-
+		m.width, m.height = msg.Width, msg.Height
+		m.filterInput.SetWidth(max(m.width-30, 10))
+		vpHeight := m.viewportHeight()
+		vpWidth := max(m.width-2, 1) // leave room for the scrollbar
 		if !m.viewportReady {
 			m.viewport = viewport.New(viewport.WithWidth(vpWidth), viewport.WithHeight(vpHeight))
 			m.viewportReady = true
